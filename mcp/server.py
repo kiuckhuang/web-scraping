@@ -1173,7 +1173,10 @@ def _cors_origin(scope) -> str | None:
     if not origin or not MCP_ALLOWED_ORIGIN:
         return None
     if MCP_ALLOWED_ORIGIN.lower() == "localhost":
-        parsed = urlparse(origin)
+        try:
+            parsed = urlparse(origin)
+        except ValueError:
+            return None
         if parsed.scheme in {"http", "https"} and parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
             return origin
         return None

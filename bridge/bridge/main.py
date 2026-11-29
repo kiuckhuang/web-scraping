@@ -422,7 +422,7 @@ def _cache_set(
     ):
         oldest = min(_cache, key=lambda k: _cache[k][0])
         _cache_bytes -= _cache.pop(oldest)[2]
-    _cache[key] = (time.monotonic(), value, size)
+    _cache[key] = (time.monotonic(), deepcopy(value), size)
     _cache_bytes += size
 
 
@@ -813,8 +813,11 @@ async def _run_search_chain(
                 served = await _stage_exa(q, max_results=max_results, unresponsive=unresponsive)
             else:
                 served = await _stage_ceramic(q, max_results=max_results, unresponsive=unresponsive)
-            attempts.append({"provider": stage, "status": "ok" if served is not None else "unavailable",
-                             "seconds": round(time.monotonic() - stage_started, 3)})
+            attempts.append({
+                "provider": stage,
+                "status": "ok" if served and served.get("results") else "empty" if served is not None else "unavailable",
+                "seconds": round(time.monotonic() - stage_started, 3),
+            })
             if served is not None:
                 if served.get("results"):
                     return finish(served, stage)

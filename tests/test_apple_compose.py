@@ -350,3 +350,13 @@ def test_run_argv_uses_env_file_for_secrets(adapter):
     assert "--env-file" in argv
     assert argv[argv.index("--env-file") + 1] == "/tmp/ws-env"
     assert "-e" not in argv
+
+
+def test_parse_published_port_handles_all_compose_shapes(adapter):
+    assert adapter._parse_published_port("8000:8000") == ("127.0.0.1", "8000")
+    assert adapter._parse_published_port("127.0.0.1:8000:8000") == ("127.0.0.1", "8000")
+    assert adapter._parse_published_port("0.0.0.0:9100:9100/tcp") == ("127.0.0.1", "9100")
+    assert adapter._parse_published_port("[::1]:9100:9100") == ("::1", "9100")
+    assert adapter._parse_published_port("[::]:9100:9100/tcp") == ("::1", "9100")
+    assert adapter._parse_published_port("8000") is None
+    assert adapter._parse_published_port("") is None

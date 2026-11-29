@@ -122,9 +122,10 @@ async def _request_json(method: str, url: str, *, json_body: dict[str, Any] | No
     """
     resp = await _get_client().request(method, url, json=json_body)
     try:
-        data: dict[str, Any] = resp.json()
+        parsed = resp.json()
     except ValueError:
-        data = {"message": (resp.text or "")[:500]}
+        parsed = None
+    data: dict[str, Any] = parsed if isinstance(parsed, dict) else {"message": (resp.text or "")[:500]}
     return resp.status_code, data
 
 

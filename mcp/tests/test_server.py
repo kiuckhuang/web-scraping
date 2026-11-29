@@ -925,3 +925,24 @@ def test_transport_security_enabled_for_loopback_bind(monkeypatch):
 def test_transport_security_disabled_for_remote_bind(monkeypatch):
     monkeypatch.setenv("MCP_PUBLIC_BIND_HOST", "0.0.0.0")
     assert server_mod._transport_security() is None
+
+
+def test_malformed_origin_header_does_not_500(monkeypatch):
+    monkeypatch.setattr(server_mod, "MCP_ALLOWED_ORIGIN", "localhost")
+    scope = {
+        "type": "http",
+        "method": "OPTIONS",
+        "path": "/mcp",
+        "headers": [(b"origin", b"http://[::1")],
+    }
+    assert server_mod._cors_origin(scope) is None
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(server_mod.app(scope, receive, send))
+    assert sent[0]["status"] == 204

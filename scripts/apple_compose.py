@@ -759,6 +759,42 @@ def cmd_up(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_published_port(spec: str) -> tuple[str, str] | None:
+    """Parse a compose port spec into (probe_host, host_port).
+
+    Supports ``HOST:CONTAINER``, ``IP:HOST:CONTAINER``, and
+    ``[IPv6]:HOST:CONTAINER`` (with optional ``/tcp`` or ``/udp`` suffix).
+    Wildcard binds (``0.0.0.0``, ``::``, empty) are mapped to loopback so the
+    local reachability probe dials a concrete local address.
+    """
+    cleaned = spec.strip().split("/", 1)[0]
+    if not cleaned:
+        return None
+    if cleaned.startswith("["):
+        end = cleaned.find("]")
+        if end == -1:
+            return None
+        host_ip = cleaned[1:end]
+        rest = cleaned[end + 1:].lstrip(":")
+        parts = rest.split(":")
+        host_port = parts[0] if parts and parts[0] else ""
+    else:
+        parts = cleaned.split(":")
+        if len(parts) == 3:
+            host_ip, host_port, _ = parts
+        elif len(parts) == 2:
+            host_ip, host_port = "", parts[0]
+        else:
+            return None
+    if not host_port:
+        return None
+    if host_ip in ("", "0.0.0.0"):
+        host_ip = "127.0.0.1"
+    elif host_ip == "::":
+        host_ip = "::1"
+    return host_ip, host_port
+
+
 def _warn_if_publishing_blocked(binary: str, services: list[Service], domain: str) -> None:
     """Probe published ports; explain the macOS Local Network privacy block.
 
@@ -770,13 +806,13 @@ def _warn_if_publishing_blocked(binary: str, services: list[Service], domain: st
     blocked = []
     for svc in services:
         for spec in svc.ports:
-            host_ip, _, remainder = spec.partition(":")
-            if not remainder:  # "8000:8000" — no host IP part
-                host_ip, remainder = "", spec
-            host_port = remainder.split("/")[0].split(":")[0]
-            ok, detail = _probe_port(host_ip or "127.0.0.1", host_port)
+            parsed = _parse_published_port(spec)
+            if parsed is None:
+                continue
+            host_ip, host_port = parsed
+            ok, detail = _probe_port(host_ip, host_port)
             if not ok:
-                blocked.append(f"{svc.container_name} 127.0.0.1:{host_port} ({detail})")
+                blocked.append(f"{svc.container_name} {host_ip}:{host_port} ({detail})")
     if not blocked:
         return
     print(

@@ -194,29 +194,38 @@ async def _new_page(session: str | None = None):
     return page
 
 
-async def get_session(name: str, **context_kwargs):
-    """Return the named long-lived context, creating it on first use."""
+async def _get_or_create_session(name: str, **context_kwargs) -> tuple[Any, bool]:
+    """Return (context, created) for a named long-lived context."""
     if name in _sessions:
-        return _sessions[name]
+        return _sessions[name], False
     async with _sessions_lock:
         if name in _sessions:
-            return _sessions[name]
+            return _sessions[name], False
         if len(_sessions) >= MAX_SESSIONS:
             raise SessionLimitError(
                 f"Session limit reached ({MAX_SESSIONS}); delete a session first (DELETE /sessions/{{name}})"
             )
+        if "timezone_id" not in context_kwargs:
+            tz = await _context_timezone()
+            if tz:
+                context_kwargs["timezone_id"] = tz
         browser = await _get_browser()
         context = await browser.new_context(**context_kwargs)
         _sessions[name] = context
         logger.info("Created browser session %r (%d/%d in use)", name, len(_sessions), MAX_SESSIONS)
-        return context
+        return context, True
+
+
+async def get_session(name: str, **context_kwargs):
+    """Return the named long-lived context, creating it on first use."""
+    context, _ = await _get_or_create_session(name, **context_kwargs)
+    return context
 
 
 async def create_session(name: str) -> bool:
     """Create the named long-lived context; returns False if it already existed."""
-    existed = name in _sessions
-    await get_session(name)
-    return not existed
+    _, created = await _get_or_create_session(name)
+    return created
 
 
 async def close_session(name: str) -> bool:
@@ -270,9 +279,12 @@ def _proxy_url() -> str | None:
     """Proxy URL with credentials embedded, for urllib's ProxyHandler."""
     if not CAMOUFOX_PROXY_SERVER:
         return None
-    if CAMOUFOX_PROXY_USERNAME and CAMOUFOX_PROXY_PASSWORD:
+    if CAMOUFOX_PROXY_USERNAME:
         parsed = urlparse(CAMOUFOX_PROXY_SERVER)
-        netloc = f"{CAMOUFOX_PROXY_USERNAME}:{CAMOUFOX_PROXY_PASSWORD}@{parsed.netloc}"
+        hostport = parsed.netloc.rsplit("@", 1)[-1]
+        user = quote(CAMOUFOX_PROXY_USERNAME, safe="")
+        password = quote(CAMOUFOX_PROXY_PASSWORD, safe="")
+        netloc = f"{user}:{password}@{hostport}"
         return parsed._replace(netloc=netloc).geturl()
     return CAMOUFOX_PROXY_SERVER
 
@@ -339,11 +351,15 @@ async def _close_page(page) -> None:
     context = page.context
     try:
         await page.close()
-    finally:
-        if context is None or context in _sessions.values():
-            return  # named session context — it must survive the request
-        if ISOLATE_CONTEXTS:
+    except Exception:
+        pass
+    if context is None or context in _sessions.values():
+        return  # named session context — it must survive the request
+    if ISOLATE_CONTEXTS:
+        try:
             await context.close()
+        except Exception:
+            pass
 
 
 def _same_origin(left: str, right: str) -> bool:

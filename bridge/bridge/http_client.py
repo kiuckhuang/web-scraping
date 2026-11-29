@@ -143,7 +143,7 @@ def _fetch_public_sync(url: str, *, mode: str) -> dict[str, Any]:
         _ensure_public(current, "requested URL" if hop == 0 else "redirect target")
         status, final_url, headers, body = _request_raw(current)
         if 300 <= status < 400:
-            location = headers.get("location", "")
+            location = next((v for k, v in headers.items() if k.lower() == "location"), "")
             if location and hop < MAX_REDIRECTS:
                 current = urljoin(current, location)
                 continue
@@ -215,14 +215,6 @@ _NOISE_SELECTORS = (
 _NON_RENDERED_SELECTORS = "script, style, noscript, template, iframe, svg"
 
 
-def _visible_soup(body: str) -> BeautifulSoup:
-    """Parse HTML and drop only non-rendered elements (browser inner_text parity)."""
-    soup = BeautifulSoup(body, "html.parser")
-    for element in soup.select(_NON_RENDERED_SELECTORS):
-        element.decompose()
-    return soup
-
-
 def _soup_from(body: str) -> BeautifulSoup:
     soup = BeautifulSoup(body, "html.parser")
     for selector in _NOISE_SELECTORS:
@@ -252,10 +244,16 @@ def _extract_tables(soup: BeautifulSoup) -> list[dict[str, Any]]:
 
 def _build_result(url: str, body: str, mode: str, status: int) -> dict[str, Any]:
     body = body[:MAX_HTML_CHARS]
-    visible = _visible_soup(body)
-    title = _title_of(visible)
-    if _looks_like_challenge(title, body) or visible.select_one(_CHALLENGE_SELECTORS):
+    # Check challenge selectors BEFORE decomposing non-rendered elements:
+    # _NON_RENDERED_SELECTORS strips <iframe>, which would otherwise blind
+    # iframe[src*="challenges.cloudflare.com"] in _CHALLENGE_SELECTORS.
+    raw_soup = BeautifulSoup(body, "html.parser")
+    title = _title_of(raw_soup)
+    if _looks_like_challenge(title, body) or raw_soup.select_one(_CHALLENGE_SELECTORS):
         raise Escalation("WAF challenge detected — letting the browser verify")
+    for element in raw_soup.select(_NON_RENDERED_SELECTORS):
+        element.decompose()
+    visible = raw_soup
     if mode == "fetch":
         return {
             "url": url,

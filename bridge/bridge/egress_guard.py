@@ -40,6 +40,11 @@ def _receive(sock: socket.socket, size: int) -> bytes:
     return bytes(data)
 
 
+def _host_header(address: str, port: int) -> str:
+    host = f"[{address}]" if ":" in address else address
+    return host if port == 80 else f"{host}:{port}"
+
+
 def _authority(address: str, port: int) -> str:
     return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
 
@@ -117,7 +122,10 @@ def _relay(left: socket.socket, right: socket.socket) -> None:
     idle_deadline = time.monotonic() + IDLE_TIMEOUT
     open_directions = {left, right}
     while open_directions:
-        ready, _, _ = select.select(list(open_directions), [], [], TIMEOUT)
+        remaining = idle_deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        ready, _, _ = select.select(list(open_directions), [], [], min(TIMEOUT, remaining))
         if not ready:
             if time.monotonic() >= idle_deadline:
                 return
@@ -183,7 +191,7 @@ class GuardHandler(BaseHTTPRequestHandler):
                 path = urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
                 headers = [(k, v) for k, v in self.headers.items()
                            if k.lower() not in ("proxy-authorization", "proxy-connection", "connection", "host")]
-                headers.extend([("Host", _authority(parsed.hostname, port)), ("Connection", "close")])
+                headers.extend([("Host", _host_header(parsed.hostname, port)), ("Connection", "close")])
                 request = f"{self.command} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers) + "\r\n"
                 remote.sendall(request.encode("iso-8859-1"))
             started = True
@@ -228,9 +236,10 @@ def main() -> None:
     if browser_proxy and os.environ.get("CAMOUFOX_PROXY_USERNAME"):
         from urllib.parse import quote
         parsed = urlsplit(browser_proxy)
+        hostport = parsed.netloc.rsplit("@", 1)[-1]
         username = quote(os.environ["CAMOUFOX_PROXY_USERNAME"], safe="")
         password = quote(os.environ.get("CAMOUFOX_PROXY_PASSWORD", ""), safe="")
-        browser_proxy = parsed._replace(netloc=f"{username}:{password}@{parsed.netloc}").geturl()
+        browser_proxy = parsed._replace(netloc=f"{username}:{password}@{hostport}").geturl()
     browser = GuardServer(8081, browser_proxy)
     http = GuardServer(8082, os.environ.get("HTTP_FASTPATH_PROXY", "").strip() or shared)
     threading.Thread(target=http.serve_forever, daemon=True).start()

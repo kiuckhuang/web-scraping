@@ -136,9 +136,10 @@ async def _request_json(
     """
     resp = await _get_client().request(method, url, json=json_body)
     try:
-        data: dict[str, Any] = resp.json()
+        parsed = resp.json()
     except ValueError:
-        data = {"error": {"message": (resp.text or "")[:500]}}
+        parsed = None
+    data: dict[str, Any] = parsed if isinstance(parsed, dict) else {"error": {"message": (resp.text or "")[:500]}}
     return resp.status_code, data, dict(resp.headers)
 
 
@@ -152,13 +153,17 @@ def _raise_for_error(status_code: int, body: dict[str, Any], headers: dict[str, 
     """
     if 200 <= status_code < 300:
         return
-    error = body.get("error") or {}
-    code = str(error.get("code") or "")
-    message = str(error.get("message") or "") or f"HTTP {status_code}"
+    raw_error = body.get("error")
+    if isinstance(raw_error, dict):
+        code = str(raw_error.get("code") or "")
+        message = str(raw_error.get("message") or "") or f"HTTP {status_code}"
+    else:
+        code = ""
+        message = str(raw_error or body.get("message") or "") or f"HTTP {status_code}"
     if status_code == 401 or code in ("MISSING_API_KEY", "INVALID_API_KEY"):
         raise TinyFishError(f"TinyFish auth failed: {message} — check TINYFISH_API_KEY")
     if status_code == 429:
-        retry_after = headers.get("retry-after")
+        retry_after = next((v for k, v in headers.items() if k.lower() == "retry-after"), None)
         raise TinyFishError(
             f"TinyFish rate limit exceeded: {message}",
             bridge_status=429,
