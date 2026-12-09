@@ -1,6 +1,9 @@
 # Camoufox — anti-detect Firefox (patched at the C++ level), served over
 # Playwright's websocket protocol; the stack's browser engine.
-FROM python:3.12-slim
+# Base image pinned to the patch tag (not the floating 3.12-slim); keep in
+# sync with bridge/Dockerfile, mcp/Dockerfile and the Makefile `update`
+# target (tests/test_pin_sync.py enforces this).
+FROM python:3.12.16-slim
 
 ARG APP_UID=1000
 ARG APP_GID=1000

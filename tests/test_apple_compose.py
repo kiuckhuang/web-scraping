@@ -283,7 +283,7 @@ def test_parse_dns_domains_table(adapter):
 
 def test_volume_init_makes_lost_found_traversable(adapter):
     """Apple ext4 volumes carry lost+found; entrypoints abort on it once chowned."""
-    argv = adapter.volume_init_argv("/bin/container", "valkey-data", "docker.io/valkey/valkey:9.1.4-alpine")
+    argv = adapter.volume_init_argv("/bin/container", "valkey-data", "docker.io/valkey/valkey:9.1.5-alpine")
     assert argv[:3] == ["/bin/container", "run", "--rm"]
     assert argv[argv.index("--entrypoint") + 1] == "/bin/sh"  # never the image's own entrypoint
     assert "FOWNER" in argv and "DAC_OVERRIDE" in argv

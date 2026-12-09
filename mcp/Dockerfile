@@ -1,4 +1,8 @@
-FROM python:3.12-slim
+# Pinned to the patch tag (not the floating 3.12-slim): two build days must
+# not produce different images. Bump deliberately — keep in sync with
+# bridge/Dockerfile, camoufox/Dockerfile and the Makefile `update` target
+# (tests/test_pin_sync.py enforces this).
+FROM python:3.12.16-slim
 
 ARG APP_UID=1000
 ARG APP_GID=1000

@@ -198,7 +198,7 @@ rebuild: ensure-env down
 
 update: ensure-env down
 	$(COMPOSE) pull
-	$(PULL_IMAGE) docker.io/library/python:3.12-slim
+	$(PULL_IMAGE) docker.io/library/python:3.12.16-slim
 	$(MAKE) build up
 
 clean: down
