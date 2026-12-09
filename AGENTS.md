@@ -164,10 +164,18 @@ covers the conventions and non-obvious decisions you must not regress.
     `scripts/apple_compose.py`, which translates `podman-compose.yml` into
     native `container` CLI calls (Apple container has no compose engine, no
     healthchecks, no restart policies). Two invariants: (a) every egress-guard
-    hostname in the compose file stays parameterized as
-    `${EGRESS_GUARD_HOST:-egress-guard}` — the adapter sets it to
-    `egress-guard.<dns-domain>` because bare single-label hostnames never
-    reach Apple container's embedded DNS; don't hardcode `egress-guard` back.
+    hostname must resolve on all three runtimes. Single-level compose refs
+    (camoufox proxy, HTTP fast path) stay parameterized as
+    `${EGRESS_GUARD_HOST:-egress-guard}`. The provider-proxy lines
+    (JINA/EXA/CERAMIC/TINYFISH_PROXY) keep their per-provider override knob
+    but inline the bare `egress-guard` hostname in the default — compose
+    cannot expand a variable reference nested inside another's default (both
+    docker compose and podman-compose leak the literal, breaking httpx). The
+    bare hostname is reachable everywhere: docker/podman resolve the service
+    name, and the Apple adapter DNS-qualifies it via `qualify_url()` (bare
+    single-label names never reach Apple's embedded DNS; the adapter never
+    set `EGRESS_GUARD_HOST`). Don't reintroduce nested interpolation, and
+    don't "restore" the parameterized form on the provider defaults.
     (b) The adapter is the only place that knows about the Apple runtime —
     keep Makefile runtime differences in the `ifeq ($(CONTAINER),container)`
     block. Runtime selection is auto-detected (podman on Linux/CI; Apple

@@ -51,8 +51,8 @@ One-time setup the adapter handles for you:
 - `[dns] domain = "test"` in `~/.config/container/config.toml` (backed up and
   written automatically if missing) so containers resolve each other as
   `<name>.test`; intra-stack URLs like `http://bridge:8000` are DNS-qualified
-  to `http://bridge.test:8000` at start time via the
-  `EGRESS_GUARD_HOST`-style compose defaults
+  to `http://bridge.test:8000` at start time by the adapter's `qualify_url()`
+  pass over the compose env values
 
 Known divergences from the podman runtime (same images, env and host ports):
 

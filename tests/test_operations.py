@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -85,20 +86,37 @@ def test_camoufox_keeps_only_sys_chroot_capability():
 
 
 def test_compose_egress_guard_hostnames_stay_parameterized():
-    """scripts/apple_compose.py DNS-qualifies the egress-guard host via this variable.
+    """Guard-host references must interpolate to a reachable URL on every runtime.
 
-    Bare `egress-guard` hostnames would never reach Apple container's embedded
-    DNS (single-label names are not routed); the podman default must stay
-    unqualified. See AGENTS.md design decision 18.
+    Single-level references (camoufox proxy, HTTP fast path) stay parameterized
+    as ${EGRESS_GUARD_HOST:-egress-guard}. The provider-proxy lines keep their
+    per-provider override knob but inline the bare guard hostname in the
+    default: compose cannot nest ${...:-${...}} — both docker compose and
+    podman-compose leak the literal into the environment (httpx.InvalidURL).
+    The bare hostname is reachable everywhere: docker/podman resolve the
+    service name, and scripts/apple_compose.py DNS-qualifies it via
+    qualify_url() (it never set EGRESS_GUARD_HOST). See AGENTS.md item 18.
     """
     compose = yaml.safe_load((ROOT / "podman-compose.yml").read_text())
     qualified = "${EGRESS_GUARD_HOST:-egress-guard}"
     assert f"CAMOUFOX_PROXY_SERVER=http://{qualified}:8081" in compose["services"]["camoufox"]["environment"]
     bridge_env = compose["services"]["bridge"]["environment"]
     assert f"HTTP_FASTPATH_PROXY=http://{qualified}:8082" in bridge_env
-    assert f"JINA_PROXY=${{JINA_PROXY:-http://{qualified}:8082}}" in bridge_env
+    for var in ("JINA_PROXY", "EXA_PROXY", "CERAMIC_PROXY", "TINYFISH_PROXY"):
+        assert f"{var}=${{{var}:-http://egress-guard:8082}}" in bridge_env, (
+            f"{var} default must be the bare guard URL — nested interpolation "
+            "leaks a literal into the environment"
+        )
+
+
+def test_compose_has_no_nested_interpolation():
+    """Regression guard: ${A:-http://${B:-c}} is not expanded by any compose
+    provider — it leaks a literal into the container environment. Single-level
+    ${VAR:-default} everywhere."""
     text = (ROOT / "podman-compose.yml").read_text()
-    assert "http://egress-guard:" not in text, "hardcoded egress-guard hostnames regressed"
+    nested = re.compile(r"\$\{[^{}$]*\$\{")
+    match = nested.search(text)
+    assert match is None, f"nested compose interpolation at/near: {match.group(0)!r}"
 
 
 def test_compose_profile_selected_by_enable_flag(monkeypatch):
