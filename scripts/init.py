@@ -23,6 +23,35 @@ ENV_FILE = ROOT / ".env"
 TEMPLATE = ROOT / ".env.example"
 ADVANCED_TEMPLATE = ROOT / ".env.advanced.example"
 _ASSIGNMENT = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=)(.*)$")
+# dotenv-style value cleaning: a quoted value keeps its contents verbatim
+# (anything after the closing quote is a comment); an unquoted value loses a
+# trailing " #..." comment and surrounding whitespace. Without this,
+# "PORT=8000 # comment" would flow into compose interpolation and the
+# Makefile's port extraction as the literal string "8000 # comment".
+_QUOTED_VALUE = re.compile(r"^\s*(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")\s*(?:#.*)?$")
+_UNQUOTED_COMMENT = re.compile(r"\s+#.*$")
+
+
+def _clean_value(raw: str) -> str:
+    quoted = _QUOTED_VALUE.match(raw)
+    if quoted:
+        if quoted.group(1) is not None:  # single quotes: contents verbatim
+            return quoted.group(1)
+        value = quoted.group(2) or ""  # double quotes: minimal unescaping
+        return value.replace("\\\\", "\\").replace('\\"', '"')
+    return _UNQUOTED_COMMENT.sub("", raw).strip()
+
+
+def _format_value(value: str) -> str:
+    """Quote a value for .env write-back when it would otherwise be misread
+    (whitespace or '#' inside it). Empty values stay bare ("KEY=" parses back
+    to ""), so re-rendering a file is a no-op when nothing changed."""
+    if not value:
+        return value
+    if not any(c.isspace() for c in value) and "#" not in value:
+        return value
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
 
 # Secrets generated only when absent (first run, or a previous .env lacked them).
 GENERATED = {
@@ -46,12 +75,17 @@ HOST_IDS = {
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
-    """Return KEY -> VALUE for a flat .env file; comments and blanks are skipped."""
+    """Return KEY -> VALUE for a flat .env file; comments and blanks are skipped.
+
+    Values are cleaned dotenv-style: inline comments (" #...") and surrounding
+    whitespace are stripped from unquoted values; quoted values keep their
+    contents verbatim.
+    """
     values: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         match = _ASSIGNMENT.match(line)
         if match:
-            values[match[2]] = match[4]
+            values[match[2]] = _clean_value(match[4])
     return values
 
 
@@ -86,10 +120,11 @@ def render(
         if not separator or key.lstrip().startswith("#") or not key.strip():
             continue
         key = key.strip()
+        template_value = _clean_value(template_value)
         templated.add(key)
         replace_placeholder = key in GENERATED and key in existing and _is_placeholder(existing[key])
         if key in existing and key not in VERSIONED and not replace_placeholder:
-            lines[index] = f"{key}={existing[key]}\n"
+            lines[index] = f"{key}={_format_value(existing[key])}\n"
         else:
             if key in GENERATED:
                 lines[index] = f"{key}={GENERATED[key]()}\n"
@@ -141,7 +176,7 @@ def render(
         lines.append(
             "\n# --- carried over from the previous .env (not in the current .env.example) ---\n"
         )
-        lines.extend(f"{key}={existing[key]}\n" for key in extras)
+        lines.extend(f"{key}={_format_value(existing[key])}\n" for key in extras)
 
     return lines, generated, added, updated
 

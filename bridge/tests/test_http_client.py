@@ -66,6 +66,7 @@ def _serve(monkeypatch, responses):
 # ---------------------------------------------------------------------------
 
 def test_extract_mode_serves_markdown(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     _serve(monkeypatch, [(200, "https://example.com/a", {}, _STATIC_PAGE)])
     out = asyncio.run(hc.scrape("https://example.com/a", mode="extract"))
     assert out["title"] == "Static Page"
@@ -77,6 +78,7 @@ def test_extract_mode_serves_markdown(monkeypatch):
 
 
 def test_fetch_mode_returns_raw_html_and_text(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     _serve(monkeypatch, [(200, "https://example.com/a", {}, _STATIC_PAGE)])
     out = asyncio.run(hc.scrape("https://example.com/a", mode="fetch"))
     assert out["html"] == _STATIC_PAGE
@@ -89,31 +91,40 @@ def test_fetch_mode_returns_raw_html_and_text(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_waf_challenge_escalates(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     body = "<html><head><title>Just a moment...</title></head><body>cf-chl-widget</body></html>"
     _serve(monkeypatch, [(200, "https://example.com/", {}, body)])
-    with pytest.raises(Escalation):
+    with pytest.raises(Escalation) as exc:
         asyncio.run(hc.scrape("https://example.com/", mode="extract"))
+    # Assert the REASON: an SSRF block would also raise Escalation, and must
+    # not be able to masquerade as WAF detection.
+    assert "WAF challenge" in str(exc.value)
 
 
 def test_http_error_escalates(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     _serve(monkeypatch, [(403, "https://example.com/", {}, "forbidden")])
-    with pytest.raises(Escalation):
+    with pytest.raises(Escalation) as exc:
         asyncio.run(hc.scrape("https://example.com/", mode="extract"))
+    assert "HTTP 403" in str(exc.value)
 
 
 def test_js_app_shell_escalates(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     body = (
         "<html><head><title>App</title></head><body><div id='root'></div>"
         + "<script>hydrate()</script>" * 5
         + "</body></html>"
     )
     _serve(monkeypatch, [(200, "https://example.com/", {}, body)])
-    with pytest.raises(Escalation):
+    with pytest.raises(Escalation) as exc:
         asyncio.run(hc.scrape("https://example.com/", mode="extract"))
+    assert "app shell" in str(exc.value)
 
 
 def test_static_page_with_scripts_is_not_escalated(monkeypatch):
     """A real static page that merely embeds a script tag must be served."""
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     text = "Meaningful content " * 20
     body = f"<html><head><title>Ok</title></head><body><main><p>{text}</p></main><script>x()</script></body></html>"
     _serve(monkeypatch, [(200, "https://example.com/", {}, body)])

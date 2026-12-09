@@ -360,9 +360,23 @@ def test_serp_breaker_tracks_engines_independently():
     assert not bc._serp_breaker_skip("duckduckgo")
 
 
-def test_search_web_rejects_unknown_engine():
-    with pytest.raises(ValueError, match="Unknown browser search engine"):
-        asyncio.run(bc.search_web("q", engines=("ask jeeves",)))
+def test_search_web_skips_unknown_engine_and_tries_the_rest(monkeypatch):
+    """An unknown engine name (typo in BROWSER_SEARCH_ENGINES) must skip only
+    that entry — the remaining engines still serve the query."""
+    _mock_serp_pages(
+        monkeypatch, google=[], ddg=[{"title": "t", "url": "https://example.com", "snippet": "s"}], ddg_lite=[],
+    )
+    out = asyncio.run(bc.search_web("q", engines=("ask jeeves", "duckduckgo")))
+    assert out["engine"] == "duckduckgo"
+    assert out["results"] == [{"title": "t", "url": "https://example.com/", "snippet": "s"}]
+
+
+def test_search_web_all_unknown_engines_degrades_empty():
+    """With every engine name unknown, the search degrades to an empty result
+    instead of raising — the caller keeps its fallback chain semantics."""
+    out = asyncio.run(bc.search_web("q", engines=("ask jeeves",)))
+    assert out["results"] == []
+    assert out["engines_tried"] == []
 
 
 def _mock_serp_pages(monkeypatch, *, google, ddg, ddg_lite):

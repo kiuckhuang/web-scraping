@@ -714,7 +714,8 @@ async def search_web(
     Tries the given engines in order (default: DuckDuckGo only) and returns
     the first engine that yields results. Each engine gets a fresh page so
     one engine's challenge/consent page cannot poison the next attempt.
-    Engines tripping the empty-results circuit breaker are skipped.
+    Unknown engine names are skipped with a warning; engines tripping the
+    empty-results circuit breaker are skipped too.
 
     Returns {"engine": <used>, "query": ..., "results": [{title,url,snippet}]}.
     On total failure the shape is kept, with the last engine's (empty) results
@@ -725,30 +726,37 @@ async def search_web(
     parsers = {"google": _serp_google, "duckduckgo": _serp_ddg, "duckduckgo lite": _serp_ddg_lite}
     last: dict[str, Any] = {}
     tried: list[str] = []
-    async with _page_slots:
-        for engine in engines:
-            parser = parsers.get(engine)
-            if parser is None:
-                raise ValueError(f"Unknown browser search engine: {engine}")
-            filtered = language != "en" or time_range is not None or safesearch != 0
-            if engine != "google":
-                # Only google can enforce language/safesearch, and only the
-                # DDG HTML engine honors its `df` date filter (day/week/month;
-                # "year" has no DDG option, and Lite ignores `df` entirely).
-                # Keeping those queries DDG-eligible means a google challenge
-                # no longer empties the whole browser stage.
-                enforceable = (
-                    language == "en" and safesearch == 0
-                    and (time_range is None
-                         or (engine == "duckduckgo" and time_range in _DDG_DATE_FILTER))
-                )
-                if not enforceable:
-                    continue
-            if _serp_breaker_skip(engine):
-                logger.info("Browser SERP %s skipped — circuit breaker open (recent empty results)", engine)
+    for engine in engines:
+        parser = parsers.get(engine)
+        if parser is None:
+            # An unknown engine name (e.g. a typo in BROWSER_SEARCH_ENGINES)
+            # skips only that entry — one bad name must not take down the
+            # whole browser SERP stage.
+            logger.warning("Skipping unknown browser search engine %r", engine)
+            continue
+        filtered = language != "en" or time_range is not None or safesearch != 0
+        if engine != "google":
+            # Only google can enforce language/safesearch, and only the
+            # DDG HTML engine honors its `df` date filter (day/week/month;
+            # "year" has no DDG option, and Lite ignores `df` entirely).
+            # Keeping those queries DDG-eligible means a google challenge
+            # no longer empties the whole browser stage.
+            enforceable = (
+                language == "en" and safesearch == 0
+                and (time_range is None
+                     or (engine == "duckduckgo" and time_range in _DDG_DATE_FILTER))
+            )
+            if not enforceable:
                 continue
-            tried.append(engine)
-            page = None
+        if _serp_breaker_skip(engine):
+            logger.info("Browser SERP %s skipped — circuit breaker open (recent empty results)", engine)
+            continue
+        tried.append(engine)
+        page = None
+        # The page-slot semaphore is held per engine attempt, not for the
+        # whole loop: a slow/challenged first engine must not block concurrent
+        # scrapes while the remaining engines are still being tried.
+        async with _page_slots:
             try:
                 async with asyncio.timeout(SERP_ENGINE_SECONDS):
                     page = await _new_page()
@@ -760,19 +768,21 @@ async def search_web(
             finally:
                 if page is not None:
                     await _close_page(page)
-            results = normalize_results(results, count)
-            _serp_breaker_record(engine, bool(results))
-            if results:
-                return {"engine": engine, "query": query, "results": results[:count]}
-            last = {"engine": engine, "query": query, "results": []}
+        results = normalize_results(results, count)
+        _serp_breaker_record(engine, bool(results))
+        if results:
+            return {"engine": engine, "query": query, "results": results[:count]}
+        last = {"engine": engine, "query": query, "results": []}
 
-        logger.warning(
-            "Browser web search returned 0 results for %r across %s — "
-            "SERP selectors may be stale or engines served challenge pages",
-            query,
-            tried,
-        )
-        return {**last, "engines_tried": tried}
+    logger.warning(
+        "Browser web search returned 0 results for %r across %s — "
+        "SERP selectors may be stale or engines served challenge pages",
+        query,
+        tried,
+    )
+    # Keep the response shape even when every engine was skipped (e.g. all
+    # names unknown): callers read "results"/"engine" unconditionally.
+    return {**last, "query": query, "results": last.get("results", []), "engines_tried": tried}
 
 
 # DuckDuckGo's `df` date filter values — the HTML SERP honors them; Lite and

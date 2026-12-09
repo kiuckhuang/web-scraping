@@ -192,6 +192,28 @@ covers the conventions and non-obvious decisions you must not regress.
     valkey entrypoint's `find . ! -user valkey` cannot read the directory on
     the second start and aborts under `set -e`; string commands are
     shlex-split like compose (`_as_args`).
+19. **The Camoufox Playwright websocket is NOT host-published by default** —
+    the raw WS endpoint has no token auth and WebSockets are exempt from
+    CORS, so a host publish would let any website the user visits drive the
+    browser (and read named-session login contexts) from the victim's own
+    browser. The compose `camoufox` service keeps its `ports:` entry
+    commented out; the Bridge reaches it over the internal network. Don't
+    re-add a host publish without an auth/Origin story (README "Using
+    Camoufox Directly" documents the manual opt-in for debugging).
+20. **The Bridge is a loopback-only API** — `reject_foreign_origin` middleware
+    in `bridge/bridge/main.py` rejects requests carrying a non-loopback
+    `Origin` (cross-site fetch/form CSRF) or an `image`/`script`/`css`
+    `Sec-Fetch-Dest` (silent subresource embeds of GET endpoints like
+    `/crawl`); header-less CLI/MCP clients and loopback-origin local UIs pass.
+    Keep it. Related: the compose bridge healthcheck gates on
+    `services.browser == "up"` (not `/health` `status == "ok"`) so a degraded
+    SearXNG — an optional transport — cannot block `mcp` (which
+    `depends_on: bridge: service_healthy`) from ever starting.
+21. **Cross-file pins are enforced by `tests/test_pin_sync.py`** — the
+    Playwright pin (bridge `pyproject.toml` ↔ camoufox `Dockerfile`), the
+    PyYAML pin (bridge ↔ `scripts/apple_compose.py`), the Python base image
+    (three Dockerfiles ↔ Makefile `update`), and the pytest pin must not
+    drift. Bump them together; the test fails on drift.
 
 ## Style
 

@@ -39,9 +39,14 @@ def _reset_caches():
 
 @pytest.fixture(autouse=True)
 def _jina_enabled(monkeypatch):
-    """Most tests exercise the enabled path; the disabled-state tests override."""
+    """Most tests exercise the enabled path; the disabled-state tests override.
+
+    JINA_PROXY is pinned to empty so the client-construction tests are
+    hermetic — they assert auth headers, not the deployed proxy env (which
+    compose fills with the egress-guard URL)."""
     monkeypatch.setattr(jc, "JINA_ENABLED", True)
     monkeypatch.setattr(jc, "JINA_API_KEY", "jina_test_key")
+    monkeypatch.setattr(jc, "JINA_PROXY", "")
 
 
 @pytest.fixture(autouse=True)
@@ -189,7 +194,8 @@ def test_scrape_extract_mode_returns_markdown(monkeypatch):
     calls = _serve_json(monkeypatch, lambda *a: (200, payload))
     out = asyncio.run(jc.scrape("https://example.com/", mode="extract"))
     assert calls[0]["method"] == "GET"
-    assert calls[0]["url"] == f"{jc.JINA_READER_URL}/https://example.com/"
+    # The target URL is percent-encoded whole (the reader decodes it back).
+    assert calls[0]["url"] == f"{jc.JINA_READER_URL}/https%3A%2F%2Fexample.com%2F"
     assert out == {
         "url": "https://example.com/",
         "title": "Page",
@@ -197,6 +203,27 @@ def test_scrape_extract_mode_returns_markdown(monkeypatch):
         "tables": [],
         "status": 200,
     }
+
+
+def test_scrape_encodes_target_url_query_and_fragment(monkeypatch):
+    """Regression: a raw '?'/'#' in the target would be parsed as part of the
+    READER url (query) or truncate it (fragment). The encoded target round-trips
+    through the reader's decodeURIComponent(pathname + search) reconstruction."""
+    from urllib.parse import unquote
+
+    payload = {"code": 200, "data": {"title": "Page", "content": "# hello", "httpStatus": 200}}
+    calls = _serve_json(monkeypatch, lambda *a: (200, payload))
+    target = "https://example.com/page?x=1#section"
+    asyncio.run(jc.scrape(target, mode="extract"))
+    url = calls[0]["url"]
+    assert url.startswith(f"{jc.JINA_READER_URL}/")
+    # The reader reconstructs the target as decodeURIComponent(path + query):
+    # simulate that over the httpx-parsed URL and assert the target survives.
+    import httpx
+
+    parsed = httpx.Request("GET", url).url
+    reader_target = unquote(parsed.path + (f"?{parsed.query.decode()}" if parsed.query else ""))[1:]
+    assert reader_target == target
 
 
 def test_scrape_fetch_mode_requests_html(monkeypatch):
@@ -575,3 +602,38 @@ def test_jina_status_reflects_config(monkeypatch):
     assert jc.status() == "anonymous"
     monkeypatch.setattr(jc, "JINA_API_KEY", "jina_k")
     assert jc.status() == "ready"
+
+
+# ---------------------------------------------------------------------------
+#  Client construction — auth header + lifecycle (never asserted before)
+# ---------------------------------------------------------------------------
+
+def test_get_client_sets_bearer_auth_and_is_reused(monkeypatch):
+    monkeypatch.setattr(jc, "_client", None)
+    monkeypatch.setattr(jc, "JINA_API_KEY", "jina_test_key")
+    first = jc._get_client()
+    try:
+        assert first.headers.get("Authorization") == "Bearer jina_test_key"
+        # Reuse: the same pooled client is returned until it is closed.
+        assert jc._get_client() is first
+    finally:
+        asyncio.run(first.aclose())
+
+
+def test_get_client_omits_auth_without_key(monkeypatch):
+    monkeypatch.setattr(jc, "_client", None)
+    monkeypatch.setattr(jc, "JINA_API_KEY", "")
+    client = jc._get_client()
+    try:
+        assert "authorization" not in client.headers
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_shutdown_closes_the_pooled_client(monkeypatch):
+    monkeypatch.setattr(jc, "_client", None)
+    monkeypatch.setattr(jc, "JINA_API_KEY", "jina_test_key")
+    client = jc._get_client()
+    asyncio.run(jc.shutdown())
+    assert client.is_closed
+    assert jc._client is None

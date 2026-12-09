@@ -1,0 +1,6 @@
+# Build-context hygiene: never bake host dev artifacts into the image.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/

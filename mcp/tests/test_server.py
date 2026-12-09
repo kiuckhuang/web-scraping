@@ -5,12 +5,15 @@ or via CI / `make test-unit`.
 """
 
 import asyncio
+import json as _json
 import re
 import sys
 import time
 from pathlib import Path
 
+import httpx as _httpx
 import pytest
+from mcp.types import CallToolRequestParams as _CallToolRequestParams
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -946,3 +949,233 @@ def test_malformed_origin_header_does_not_500(monkeypatch):
 
     asyncio.run(server_mod.app(scope, receive, send))
     assert sent[0]["status"] == 204
+
+
+# ---------------------------------------------------------------------------
+#  Tool dispatch — _call_tool_handler maps tools onto bridge REST calls
+#  (the bridge HTTP client is faked; no network, no bridge process)
+# ---------------------------------------------------------------------------
+
+
+class _FakeBridgeResponse:
+    def __init__(self, payload, status=200):
+        self._payload = payload
+        self.status_code = status
+        self.text = _json.dumps(payload)
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            request = _httpx.Request("GET", "http://bridge")
+            response = _httpx.Response(self.status_code, text=self.text, request=request)
+            raise _httpx.HTTPStatusError(f"HTTP {self.status_code}", request=request, response=response)
+
+
+class _FakeBridgeClient:
+    """Records bridge REST calls; returns scripted payloads per path."""
+
+    def __init__(self, payloads=None):
+        self.calls = []
+        self.payloads = payloads or {}
+
+    def _record(self, method, url, **kwargs):
+        self.calls.append({"method": method, "url": url, **kwargs})
+        path = url.split("://", 1)[-1].split("/", 1)[-1]
+        path = "/" + path if not path.startswith("/") else path
+        payload = self.payloads.get(path, {"ok": True})
+        return _FakeBridgeResponse(payload)
+
+    async def get(self, url, params=None, headers=None, timeout=None):
+        return self._record("GET", url, params=params, headers=headers, timeout=timeout)
+
+    async def post(self, url, json=None, headers=None):
+        return self._record("POST", url, json=json, headers=headers)
+
+    async def delete(self, url, headers=None):
+        return self._record("DELETE", url, headers=headers)
+
+
+@pytest.fixture()
+def fake_bridge(monkeypatch):
+    client = _FakeBridgeClient()
+    monkeypatch.setattr(server_mod, "_client", client)
+    return client
+
+
+def _call(name, arguments=None):
+    return asyncio.run(server_mod._call_tool_handler(
+        None, _CallToolRequestParams(name=name, arguments=arguments or {}),
+    ))
+
+
+def _call_text(result):
+    assert not result.is_error, result.content[0].text
+    return result.content[0].text
+
+
+def test_dispatch_search_web_maps_arguments_and_scrubs_empty(fake_bridge):
+    fake_bridge.payloads["/search"] = {
+        "number_of_results": 1,
+        "results": [{"title": "Foo", "url": "https://foo.com", "content": "s"}],
+    }
+    out = _call_text(_call("search_web", {"query": "hello", "categories": "", "time_range": ""}))
+    assert "Foo" in out
+    call = fake_bridge.calls[0]
+    assert call["method"] == "GET" and call["url"].endswith("/search")
+    # Empty-string params are dropped so FastAPI pattern validators do not 422.
+    assert call["params"] == {"q": "hello", "language": "en", "max_results": 10}
+
+
+def test_dispatch_scrape_url_posts_body(fake_bridge):
+    fake_bridge.payloads["/scrape"] = {"url": "https://a.com", "markdown": "# hi", "status": 200}
+    out = _call_text(_call("scrape_url", {"url": "https://a.com", "mode": "extract", "session": ""}))
+    assert "# hi" in out
+    call = fake_bridge.calls[0]
+    assert call["method"] == "POST" and call["url"].endswith("/scrape")
+    assert call["json"] == {"url": "https://a.com", "mode": "extract", "session": None}
+
+
+def test_dispatch_crawl_site_uses_the_long_timeout(fake_bridge):
+    fake_bridge.payloads["/crawl"] = {"pages": [{"title": "P", "url": "https://a.com/1"}], "count": 1}
+    out = _call_text(_call("crawl_site", {"url": "https://a.com", "depth": 2, "max_pages": 50}))
+    assert "1 pages" in out and "P" in out
+    call = fake_bridge.calls[0]
+    assert call["url"].endswith("/crawl")
+    assert call["timeout"] == server_mod.CRAWL_TIMEOUT  # not the default HTTP_TIMEOUT
+
+
+def test_dispatch_browser_search_hits_web_search(fake_bridge):
+    fake_bridge.payloads["/web_search"] = {"engine": "google", "query": "q", "results": []}
+    _call_text(_call("browser_search", {"query": "q", "count": 5}))
+    assert fake_bridge.calls[0]["url"].endswith("/web_search")
+    assert fake_bridge.calls[0]["params"] == {"q": "q", "count": 5}
+
+
+def test_dispatch_provider_tools_route_to_their_endpoints(fake_bridge, monkeypatch):
+    monkeypatch.setattr(server_mod, "JINA_ENABLED", True)
+    monkeypatch.setattr(server_mod, "EXA_ENABLED", True)
+    monkeypatch.setattr(server_mod, "CERAMIC_ENABLED", True)
+    monkeypatch.setattr(server_mod, "TINYFISH_ENABLED", True)
+    fake_bridge.payloads.update({
+        "/jina_search": {"results": []},
+        "/exa_search": {"results": []},
+        "/ceramic_search": {"results": []},
+        "/tinyfish_search": {"results": []},
+        "/jina_scrape": {"markdown": "j"},
+        "/exa_scrape": {"markdown": "e"},
+        "/tinyfish_scrape": {"markdown": "t"},
+    })
+    _call_text(_call("jina_search", {"query": "q"}))
+    _call_text(_call("exa_search", {"query": "q"}))
+    _call_text(_call("ceramic_search", {"query": "q"}))
+    _call_text(_call("tinyfish_search", {"query": "q"}))
+    _call_text(_call("jina_scrape", {"url": "https://a.com"}))
+    _call_text(_call("exa_scrape", {"url": "https://a.com"}))
+    _call_text(_call("tinyfish_scrape", {"url": "https://a.com"}))
+    paths = [c["url"].rsplit("/", 1)[-1] for c in fake_bridge.calls]
+    assert paths == ["jina_search", "exa_search", "ceramic_search", "tinyfish_search",
+                     "jina_scrape", "exa_scrape", "tinyfish_scrape"]
+
+
+def test_dispatch_session_tools(fake_bridge):
+    fake_bridge.payloads["/sessions"] = {"sessions": ["s1", "s2"]}
+    out = _call_text(_call("list_sessions"))
+    assert "s1" in out and "s2" in out
+
+    fake_bridge.payloads["/sessions"] = {"name": "new", "created": True}
+    out = _call_text(_call("create_session", {"name": "new"}))
+    assert "created" in out
+
+    fake_bridge.payloads["/sessions/new"] = {"name": "new", "deleted": True}
+    out = _call_text(_call("delete_session", {"name": "new"}))
+    assert "deleted" in out
+    # The session name is percent-quoted into the DELETE path.
+    assert fake_bridge.calls[-1]["url"].endswith("/sessions/new")
+
+
+def test_dispatch_unknown_tool_is_an_error(fake_bridge):
+    result = _call("no_such_tool")
+    assert result.is_error
+    assert "Unknown tool" in result.content[0].text
+
+
+def test_dispatch_http_status_error_is_reported(monkeypatch):
+    class _FailClient:
+        async def post(self, url, json=None, headers=None):
+            request = _httpx.Request("POST", url)
+            response = _httpx.Response(502, text="bridge exploded", request=request)
+            raise _httpx.HTTPStatusError("502", request=request, response=response)
+
+    monkeypatch.setattr(server_mod, "_client", _FailClient())
+    result = _call("scrape_url", {"url": "https://a.com"})
+    assert result.is_error
+    text = result.content[0].text
+    assert "502" in text and "bridge exploded" in text
+
+
+def test_dispatch_generic_exception_is_reported(monkeypatch):
+    class _BoomClient:
+        async def get(self, url, params=None, headers=None, timeout=None):
+            raise ConnectionError("bridge unreachable")
+
+    monkeypatch.setattr(server_mod, "_client", _BoomClient())
+    result = _call("search_web", {"query": "q"})
+    assert result.is_error
+    assert "bridge unreachable" in result.content[0].text
+
+
+def test_api_get_drops_empty_params_and_logs_request_id(monkeypatch, caplog):
+    """_api_get scrubs None/empty params and mints an X-Request-ID header."""
+    client = _FakeBridgeClient()
+    monkeypatch.setattr(server_mod, "_client", client)
+    with caplog.at_level("INFO", logger=server_mod.logger.name):
+        asyncio.run(server_mod._api_get("/search", q="hello", categories="", language=None))
+    call = client.calls[0]
+    assert call["params"] == {"q": "hello"}
+    assert call["headers"]["X-Request-ID"]
+    assert "bridge req=" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+#  handle_health — reports bridge status + tool count without auth
+# ---------------------------------------------------------------------------
+
+def _run_health(monkeypatch, payload=None, status=200, raise_exc=None):
+    class _HealthClient:
+        async def get(self, url, timeout=None):
+            if raise_exc is not None:
+                raise raise_exc
+            return _FakeBridgeResponse(payload, status)
+
+    monkeypatch.setattr(server_mod, "_client", _HealthClient())
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/health", "headers": [], "client": ("127.0.0.1", 5)}
+    asyncio.run(server_mod.handle_health(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], _json.loads(body)
+
+
+def test_health_reports_up_and_tool_count(monkeypatch):
+    status, body = _run_health(monkeypatch, payload={"status": "ok"})
+    assert status == 200 and body["status"] == "ok" and body["bridge"] == "up"
+    assert body["tools"] == len(server_mod.TOOLS)
+
+
+def test_health_reports_degraded_bridge(monkeypatch):
+    status, body = _run_health(monkeypatch, payload={"status": "degraded"})
+    assert status == 503 and body["bridge"] == "degraded"
+
+
+def test_health_reports_unreachable_bridge(monkeypatch):
+    status, body = _run_health(monkeypatch, raise_exc=ConnectionError("down"))
+    assert status == 503 and body["bridge"] == "unreachable"

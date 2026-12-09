@@ -127,3 +127,55 @@ def test_image_pins_match_both_templates_and_compose(init):
     for key in init.VERSIONED:
         assert compact[key] == advanced[key]
         assert f"${{{key}:-{compact[key]}}}" in (ROOT / "podman-compose.yml").read_text()
+
+
+# ---------------------------------------------------------------------------
+#  dotenv-style value cleaning (inline comments, quotes, whitespace)
+# ---------------------------------------------------------------------------
+
+def test_parse_env_file_strips_inline_comments_and_whitespace(init, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        "PORT_BRIDGE=8000 # inline comment\n"
+        "QUOTED=\"value with # hash\"\n"
+        "SINGLE='raw # value'\n"
+        "NOISE=value#notcomment\n"
+        "SPACED=  trimmed  \n"
+        "EMPTY=\n"
+    )
+    values = init.parse_env_file(env)
+    assert values["PORT_BRIDGE"] == "8000"          # " #..." is a comment
+    assert values["QUOTED"] == "value with # hash"  # quoted contents verbatim
+    assert values["SINGLE"] == "raw # value"
+    assert values["NOISE"] == "value#notcomment"    # '#' without space is part of the value
+    assert values["SPACED"] == "trimmed"
+    assert values["EMPTY"] == ""
+
+
+def test_format_value_round_trips_through_parse(init, tmp_path):
+    """Values that need quoting survive a write-back -> parse round-trip;
+    values that don't stay bare so re-rendering is a no-op."""
+    env = tmp_path / ".env"
+    cases = {"PLAIN": "abc123", "SPACED": "two words", "HASH": "a # b", "EMPTY": ""}
+    env.write_text("".join(f"{k}={init._format_value(v)}\n" for k, v in cases.items()))
+    assert init.parse_env_file(env) == cases
+    # Bare values are not needlessly quoted (file stability across `make init`).
+    assert "PLAIN=abc123\n" in env.read_text()
+    assert "EMPTY=\n" in env.read_text()
+
+
+def test_render_of_example_template_is_stable(init):
+    """Rendering the shipped .env.example with its own values (secrets aside)
+    must not churn: inline-comment/whitespace cleaning made this exact."""
+    values = init.parse_env_file(init.TEMPLATE)
+    lines, _generated, _added, _updated = init.render(values)
+    rendered = "".join(lines)
+    original = init.TEMPLATE.read_text()
+    # GENERATED keys legitimately differ (placeholders -> fresh secrets);
+    # every other line must be byte-identical.
+    generated_keys = set(init.GENERATED)
+    for rendered_line, original_line in zip(rendered.splitlines(), original.splitlines()):
+        key = rendered_line.split("=", 1)[0]
+        if key in generated_keys:
+            continue
+        assert rendered_line == original_line, f"churn on {key!r}: {original_line!r} -> {rendered_line!r}"

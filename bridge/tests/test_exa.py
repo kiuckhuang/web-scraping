@@ -40,9 +40,13 @@ def _reset_caches():
 
 @pytest.fixture(autouse=True)
 def _exa_enabled(monkeypatch):
-    """Most tests exercise the enabled path; the disabled-state tests override."""
+    """Most tests exercise the enabled path; the disabled-state tests override.
+
+    EXA_PROXY is pinned empty so client-construction tests stay hermetic
+    (they assert auth headers, not the deployed egress-guard proxy env)."""
     monkeypatch.setattr(ec, "EXA_ENABLED", True)
     monkeypatch.setattr(ec, "EXA_API_KEY", "exa_test_key")
+    monkeypatch.setattr(ec, "EXA_PROXY", "")
 
 
 @pytest.fixture(autouse=True)
@@ -684,3 +688,37 @@ def test_exa_status_reflects_config(monkeypatch):
     assert ec.status() == "unconfigured"
     monkeypatch.setattr(ec, "EXA_API_KEY", "exa_k")
     assert ec.status() == "ready"
+
+
+# ---------------------------------------------------------------------------
+#  Client construction — auth header + lifecycle
+# ---------------------------------------------------------------------------
+
+def test_get_client_sets_api_key_header_and_is_reused(monkeypatch):
+    monkeypatch.setattr(ec, "_client", None)
+    monkeypatch.setattr(ec, "EXA_API_KEY", "exa_test_key")
+    first = ec._get_client()
+    try:
+        assert first.headers.get("x-api-key") == "exa_test_key"
+        assert ec._get_client() is first
+    finally:
+        asyncio.run(first.aclose())
+
+
+def test_get_client_omits_auth_without_key(monkeypatch):
+    monkeypatch.setattr(ec, "_client", None)
+    monkeypatch.setattr(ec, "EXA_API_KEY", "")
+    client = ec._get_client()
+    try:
+        assert "x-api-key" not in client.headers
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_shutdown_closes_the_pooled_client(monkeypatch):
+    monkeypatch.setattr(ec, "_client", None)
+    monkeypatch.setattr(ec, "EXA_API_KEY", "exa_test_key")
+    client = ec._get_client()
+    asyncio.run(ec.shutdown())
+    assert client.is_closed
+    assert ec._client is None

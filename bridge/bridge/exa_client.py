@@ -256,7 +256,9 @@ async def scrape(url: str, *, mode: str = "extract") -> dict[str, Any]:
     if not results:
         # Per-URL failures come back in "statuses" (e.g. unsupported content,
         # upstream http errors) rather than as an HTTP error — surface the tag.
-        errors = [s for s in (data.get("statuses") or []) if s.get("status") == "error"]
+        # Non-dict entries are skipped so a malformed status cannot mask the
+        # "no result" error with an AttributeError.
+        errors = [s for s in (data.get("statuses") or []) if isinstance(s, dict) and s.get("status") == "error"]
         detail = ""
         if errors:
             err = errors[0].get("error") or {}

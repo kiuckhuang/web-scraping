@@ -95,8 +95,8 @@ logs:
 	$(COMPOSE) logs -f
 
 test: test-unit
-	@BRIDGE_PORT=$$(sed -n 's/^PORT_BRIDGE=//p' .env); \
-	MCP_PORT=$$(sed -n 's/^PORT_MCP=//p' .env); \
+	@BRIDGE_PORT=$$(sed -n 's/^PORT_BRIDGE=//p' .env | sed 's/[[:space:]]#.*//'); \
+	MCP_PORT=$$(sed -n 's/^PORT_MCP=//p' .env | sed 's/[[:space:]]#.*//'); \
 	BRIDGE_PORT=$${BRIDGE_PORT:-8000}; \
 	MCP_PORT=$${MCP_PORT:-9100}; \
 	ready=0; \
@@ -171,7 +171,7 @@ test-unit-host:
 	@.venv/bin/python -m pytest bridge/tests mcp/tests tests -q
 
 test-scrape:
-	@BRIDGE_PORT=$$(sed -n 's/^PORT_BRIDGE=//p' .env); \
+	@BRIDGE_PORT=$$(sed -n 's/^PORT_BRIDGE=//p' .env | sed 's/[[:space:]]#.*//'); \
 	BRIDGE_PORT=$${BRIDGE_PORT:-8000}; \
 	ENGINE=$$(curl -sf "http://localhost:$$BRIDGE_PORT/health" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("engine", "unknown"))' 2>/dev/null || echo unknown); \
 	CB=$$(date +%s); \

@@ -120,8 +120,6 @@ def _is_local_bind_host(host: str) -> bool:
     except ValueError:
         return False
 
-# Masked key for logging (never leak the full key)
-_key_preview = f"{MCP_API_KEY[:4]}...{MCP_API_KEY[-4:]}" if len(MCP_API_KEY) > 8 else ("set" if MCP_API_KEY else "unset")
 
 if MCP_API_KEY and "change-me" in MCP_API_KEY.lower():
     raise RuntimeError(
@@ -560,7 +558,10 @@ async def _call_tool_handler(_ctx, params: CallToolRequestParams) -> CallToolRes
             return CallToolResult(content=[TextContent(type="text", text="Live sessions: " + ", ".join(sessions))])
 
         else:
-            return CallToolResult(content=[TextContent(type="text", text=f"Unknown tool: {name}")])
+            return CallToolResult(
+                content=[TextContent(type="text", text=f"Unknown tool: {name}")],
+                is_error=True,
+            )
 
     except httpx.HTTPStatusError as exc:
         logger.warning(
@@ -638,7 +639,19 @@ def _get_trusted_cidrs() -> set[str]:
     return cidrs
 
 
-_TRUSTED_CIDRS = _get_trusted_cidrs()
+# Computed on FIRST USE, not at import: _get_trusted_cidrs() resolves the
+# container hostname and the bridge host, and an import-time DNS lookup would
+# make every `import server` (including test collection) network-dependent.
+# Tests may still monkeypatch this global directly; the accessor honours any
+# value that is not None.
+_TRUSTED_CIDRS: set[str] | None = None
+
+
+def _trusted_cidrs() -> set[str]:
+    global _TRUSTED_CIDRS
+    if _TRUSTED_CIDRS is None:
+        _TRUSTED_CIDRS = _get_trusted_cidrs()
+    return _TRUSTED_CIDRS
 
 
 def _header_map(scope) -> dict[str, str]:
@@ -660,7 +673,7 @@ def _is_trusted(scope) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return any(ip in ipaddress.ip_network(cidr, strict=False) for cidr in _TRUSTED_CIDRS)
+    return any(ip in ipaddress.ip_network(cidr, strict=False) for cidr in _trusted_cidrs())
 
 
 def _auth_ok(scope) -> bool:
@@ -1345,6 +1358,6 @@ if __name__ == "__main__":
             "Refusing to start keyless on a non-loopback MCP_LISTEN_HOST "
             f"({MCP_LISTEN_HOST}) — set MCP_API_KEY or bind loopback"
         )
-    auth_mode = "open" if not MCP_API_KEY else f"bearer-token for untrusted sources (trusted: {', '.join(sorted(_TRUSTED_CIDRS))})"
+    auth_mode = "open" if not MCP_API_KEY else f"bearer-token for untrusted sources (trusted: {', '.join(sorted(_trusted_cidrs()))})"
     logger.info("MCP server starting on %s:%d (auth: %s)", MCP_LISTEN_HOST, MCP_PORT, auth_mode)
     uvicorn.run(app, host=MCP_LISTEN_HOST, port=MCP_PORT, log_level="info")

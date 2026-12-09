@@ -144,7 +144,8 @@ services:
   # ---------------------------------------------------------------------------
   #  Camoufox — anti-detect Firefox fork (patched at the C++ level), served
   #  over Playwright's websocket protocol.
-  #  Bind: 127.0.0.1 only (host, direct use) / internal network (bridge access).
+  #  Bind: internal network only (bridge access) — the raw websocket endpoint
+  #  is NOT host-published by default (see the ports note below).
   #  Profile: ephemeral by design (Playwright's launchServer cannot serve a
   #  persistent context over websocket) — see README "Named sessions".
   # ---------------------------------------------------------------------------
@@ -172,8 +173,15 @@ services:
     # with "Target crashed". This is the only capability Camoufox needs.
     cap_add:
       - SYS_CHROOT
-    ports:
-      - "127.0.0.1:${PORT_CAMOUFOX:-9223}:9222"
+    # NO host publish by default: the raw Playwright websocket endpoint has no
+    # auth and no Origin/Host checks (WebSockets are exempt from CORS), so a
+    # malicious webpage could drive this browser from the victim's own browser
+    # — including reading named-session contexts (login cookies) and reaching
+    # internal-network services. The bridge talks to camoufox over the internal
+    # network; host access is only needed for debugging. To enable it,
+    # uncomment (and set PORT_CAMOUFOX if you need a specific host port):
+    # ports:
+    #   - "127.0.0.1:${PORT_CAMOUFOX:-9223}:9222"
     environment:
       - TZ=${TZ:-UTC}
       - CAMOUFOX_PORT=9222
@@ -355,7 +363,11 @@ services:
       camoufox:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "python -c 'import json,urllib.request; data=json.load(urllib.request.urlopen(\"http://127.0.0.1:8000/health\")); raise SystemExit(0 if data.get(\"status\") == \"ok\" else 1)'" ]
+      # Gate on the browser transport specifically, NOT on /health "status":
+      # a degraded SearXNG (optional transport, SEARCH_PRIMARY defaults to
+      # browser) must not keep mcp — which depends on this being healthy —
+      # from ever starting. Browser down = genuinely not ready.
+      test: ["CMD-SHELL", "python -c 'import json,urllib.request; data=json.load(urllib.request.urlopen(\"http://127.0.0.1:8000/health\")); services=data.get(\"services\", {}); raise SystemExit(0 if services.get(\"browser\") == \"up\" else 1)'" ]
       interval: ${HEALTHCHECK_INTERVAL:-60s}
       timeout: 5s
       retries: 5

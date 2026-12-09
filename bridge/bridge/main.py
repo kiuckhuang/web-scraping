@@ -39,9 +39,11 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Path, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import ssrf
@@ -286,6 +288,45 @@ async def request_id_middleware(request, call_next):
 # Client-supplied request IDs: 1-64 chars of [A-Za-z0-9._-]; anything else
 # (oversized, whitespace, control characters) is replaced with a fresh ID.
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+@app.middleware("http")
+async def reject_foreign_origin(request, call_next):
+    """Loopback-only API: reject requests originating from another website.
+
+    Compose publishes the bridge on 127.0.0.1, so any website the host visits
+    can reach it. CORS would block *reading* such responses, but not
+    *executing* simple requests (form submits, no-cors fetches). Browsers send
+    an Origin header on cross-origin fetch/XHR (including no-cors) and on POST
+    form submissions — an Origin whose host is not loopback is therefore a
+    cross-site request and is rejected. Non-browser clients (curl, the MCP
+    server, scripts) send no Origin and are unaffected; a local web UI on
+    loopback sends a loopback Origin and stays allowed.
+
+    Secondary check: subresource embeds (``<img>``/``<script>``) carry no
+    Origin but announce themselves via Sec-Fetch-Dest — reject those too so a
+    page cannot silently trigger GET endpoints (e.g. /crawl) either.
+    """
+    origin = request.headers.get("origin")
+    if origin:
+        try:
+            host = urlparse(origin).hostname or ""
+        except ValueError:
+            host = ""
+        if host not in ("localhost", "127.0.0.1", "::1"):
+            # Return, do not raise: HTTPException from an outer middleware
+            # would bypass FastAPI's exception handlers and escape the ASGI
+            # stack as an unhandled server error.
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-origin requests are rejected — this API is loopback-only"},
+            )
+    if request.headers.get("sec-fetch-dest", "").lower() in ("image", "script", "css"):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Subresource embeds are rejected — this API is loopback-only"},
+        )
+    return await call_next(request)
 
 
 # ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from bs4 import BeautifulSoup
@@ -229,7 +230,14 @@ async def scrape(url: str, *, mode: str = "extract") -> dict[str, Any]:
     headers = {"Accept": "application/json"}
     if mode == "fetch":
         headers["X-Respond-With"] = "html"
-    status_code, data = await _request_json("GET", f"{JINA_READER_URL}/{url}", headers=headers)
+    # The target URL is percent-encoded whole: the reader reconstructs the
+    # target with decodeURIComponent over the request path+query, so encoding
+    # is always decoded back — while a raw '#' would truncate the target at
+    # the fragment delimiter and raw spaces/controls would break the request
+    # line. Encoding keeps query strings, fragments and hash-routed URLs intact.
+    status_code, data = await _request_json(
+        "GET", f"{JINA_READER_URL}/{quote(url, safe='')}", headers=headers
+    )
     _raise_for_error(status_code, data)
 
     page = data.get("data") or {}

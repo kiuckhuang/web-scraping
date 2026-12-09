@@ -389,21 +389,45 @@ def read_dns_domain() -> str:
 
 
 def ensure_dns_domain(binary: str, default: str = DNS_DOMAIN_DEFAULT) -> str:
-    """Guarantee `[dns] domain` exists so containers can resolve each other."""
+    """Guarantee `[dns] domain` exists so containers can resolve each other.
+
+    When the domain is unset this mutates the user's container configuration,
+    so it stays deliberately non-invasive:
+
+    - the backup is timestamped — repeated runs never overwrite a previous one;
+    - the domain name can be chosen via APPLE_CONTAINER_DNS_DOMAIN;
+    - the container system is restarted ONLY when containers are actually
+      running (`container system stop` kills every container on the machine —
+      an idle system must not be stopped/started for a config write);
+    - APPLE_CONTAINER_SKIP_DNS_SETUP=1 opts out of the mutation entirely and
+      fails with instructions instead, for users who manage the config by hand.
+    """
+    if os.environ.get("APPLE_CONTAINER_SKIP_DNS_SETUP", "").strip().lower() in ("1", "true", "yes", "on"):
+        raise SystemExit(
+            "APPLE_CONTAINER_SKIP_DNS_SETUP is set, but no container DNS domain is configured — "
+            f'add [dns] domain = "<name>" to {CONTAINER_CONFIG} yourself, '
+            "or unset the variable to let this script configure it"
+        )
     domain = read_dns_domain()
     if domain:
         return domain
     CONTAINER_CONFIG.parent.mkdir(parents=True, exist_ok=True)
     existing = CONTAINER_CONFIG.read_text() if CONTAINER_CONFIG.exists() else ""
-    backup = CONTAINER_CONFIG.with_suffix(".toml.bak")
     if existing:
+        backup = CONTAINER_CONFIG.with_name(f"{CONTAINER_CONFIG.name}.bak-{time.strftime('%Y%m%d%H%M%S')}")
         backup.write_text(existing)
         print(f"backed up {CONTAINER_CONFIG} to {backup}")
-    CONTAINER_CONFIG.write_text(_inject_dns_domain(existing, default))
-    print(f"configured container DNS domain \"{default}\" in {CONTAINER_CONFIG} (service restarts once)")
-    run(binary, "system", "stop", check=False)
-    run(binary, "system", "start")
-    return default
+    domain = os.environ.get("APPLE_CONTAINER_DNS_DOMAIN", "").strip() or default
+    CONTAINER_CONFIG.write_text(_inject_dns_domain(existing, domain))
+    print(f"configured container DNS domain \"{domain}\" in {CONTAINER_CONFIG}")
+    running = sum(1 for state, _ in container_state(binary).values() if state.lower().startswith("run"))
+    if running:
+        print(f"restarting the container system to apply it ({running} running container(s) will restart)")
+        run(binary, "system", "stop", check=False)
+        run(binary, "system", "start")
+    else:
+        print("no containers running — the configuration applies at the next system start")
+    return domain
 
 
 def _inject_dns_domain(config: str, domain: str) -> str:

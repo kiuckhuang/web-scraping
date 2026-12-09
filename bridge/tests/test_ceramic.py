@@ -23,9 +23,13 @@ from fastapi import HTTPException
 
 @pytest.fixture(autouse=True)
 def _ceramic_enabled(monkeypatch):
-    """Most tests exercise the enabled path; the disabled-state tests override."""
+    """Most tests exercise the enabled path; the disabled-state tests override.
+
+    CERAMIC_PROXY is pinned empty so client-construction tests stay hermetic
+    (they assert auth headers, not the deployed egress-guard proxy env)."""
     monkeypatch.setattr(cc, "CERAMIC_ENABLED", True)
     monkeypatch.setattr(cc, "CERAMIC_API_KEY", "cer_test_key")
+    monkeypatch.setattr(cc, "CERAMIC_PROXY", "")
 
 
 @pytest.fixture(autouse=True)
@@ -304,3 +308,37 @@ def test_endpoint_429_carries_retry_after(monkeypatch):
         asyncio.run(main_mod.ceramic_search_endpoint(q="q", max_results=2))
     assert excinfo.value.status_code == 429
     assert excinfo.value.headers == {"Retry-After": "3"}
+
+
+# ---------------------------------------------------------------------------
+#  Client construction — auth header + lifecycle
+# ---------------------------------------------------------------------------
+
+def test_get_client_sets_bearer_auth_and_is_reused(monkeypatch):
+    monkeypatch.setattr(cc, "_client", None)
+    monkeypatch.setattr(cc, "CERAMIC_API_KEY", "ceramic_test_key")
+    first = cc._get_client()
+    try:
+        assert first.headers.get("Authorization") == "Bearer ceramic_test_key"
+        assert cc._get_client() is first
+    finally:
+        asyncio.run(first.aclose())
+
+
+def test_get_client_omits_auth_without_key(monkeypatch):
+    monkeypatch.setattr(cc, "_client", None)
+    monkeypatch.setattr(cc, "CERAMIC_API_KEY", "")
+    client = cc._get_client()
+    try:
+        assert "authorization" not in client.headers
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_shutdown_closes_the_pooled_client(monkeypatch):
+    monkeypatch.setattr(cc, "_client", None)
+    monkeypatch.setattr(cc, "CERAMIC_API_KEY", "ceramic_test_key")
+    client = cc._get_client()
+    asyncio.run(cc.shutdown())
+    assert client.is_closed
+    assert cc._client is None

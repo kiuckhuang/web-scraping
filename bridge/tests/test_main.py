@@ -781,3 +781,32 @@ def test_search_and_scrape_serves_static_results_via_fast_path(monkeypatch):
             assert body["results"][0]["content"]["transport"] == "http"
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+#  Loopback origin guard — cross-site browser requests must be rejected
+# ---------------------------------------------------------------------------
+
+def test_origin_guard_rejects_cross_site_requests():
+    """Compose publishes the bridge on 127.0.0.1, so any website the host
+    visits can reach it. The guard must reject foreign (and null/sandboxed)
+    Origins and subresource embeds, while loopback origins and header-less
+    CLI/MCP clients pass through."""
+    import bridge.main as main_mod
+    import httpx
+
+    async def run():
+        transport = httpx.ASGITransport(app=main_mod.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            foreign = await client.get("/health", headers={"Origin": "https://evil.example"})
+            assert foreign.status_code == 403
+            null_origin = await client.get("/health", headers={"Origin": "null"})
+            assert null_origin.status_code == 403
+            embed = await client.get("/health", headers={"Sec-Fetch-Dest": "image"})
+            assert embed.status_code == 403
+            loopback = await client.get("/health", headers={"Origin": "http://localhost:3000"})
+            assert loopback.status_code == 200
+            plain = await client.get("/health")
+            assert plain.status_code == 200
+
+    asyncio.run(run())

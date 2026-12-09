@@ -5,11 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from init import parse_env_file  # noqa: E402  (path setup must precede the import)
 
 
 def summarize(data: dict, elapsed: float, source: str) -> dict:
@@ -29,10 +33,8 @@ def main() -> int:
     config = {}
     env = Path(__file__).resolve().parents[1] / ".env"
     if env.exists():
-        for line in env.read_text().splitlines():
-            key, separator, value = line.partition("=")
-            if separator and key in ("PORT_BRIDGE", "PORT_SEARXNG", "SEARXNG_ENABLED"):
-                config[key] = value.strip()
+        parsed = parse_env_file(env)
+        config = {k: parsed[k] for k in ("PORT_BRIDGE", "PORT_SEARXNG", "SEARXNG_ENABLED") if k in parsed}
     enabled = os.environ.get("SEARXNG_ENABLED", config.get("SEARXNG_ENABLED", "false")).strip().strip("\"'").lower() not in (
         "", "0", "false", "no", "off",
     )

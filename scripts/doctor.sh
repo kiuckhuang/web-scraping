@@ -11,6 +11,12 @@ FAIL=0
 ok() { printf '  OK    %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
+# Read a value from .env, stripping inline comments (same dotenv-style rule
+# as scripts/init.py, so "PORT=8000 # comment" cannot corrupt the value).
+env_value() {
+    sed -n "s/^$1=//p" .env 2>/dev/null | head -1 | sed 's/[[:space:]]#.*$//'
+}
+
 echo "=== Environment ==="
 
 CONTAINER_CMD=""
@@ -36,7 +42,7 @@ else
 fi
 
 if [ -f .env ]; then
-    MCP_KEY=$(sed -n 's/^MCP_API_KEY=//p' .env 2>/dev/null | head -1)
+    MCP_KEY=$(env_value MCP_API_KEY)
     case "$MCP_KEY" in
         ""|*change-me*)
             bad ".env MCP_API_KEY is empty or still the placeholder — run 'make init' to generate one"
@@ -51,7 +57,7 @@ fi
 
 echo ""
 echo "=== Containers ==="
-SEARXNG_ENABLED=$(sed -n 's/^SEARXNG_ENABLED=//p' .env 2>/dev/null)
+SEARXNG_ENABLED=$(env_value SEARXNG_ENABLED)
 # Stock macOS ships bash 3.2, which has no ${var,,} lowercasing.
 SEARXNG_ENABLED_LC=$(printf '%s' "${SEARXNG_ENABLED:-}" | tr '[:upper:]' '[:lower:]')
 case "$SEARXNG_ENABLED_LC" in
@@ -81,13 +87,23 @@ fi
 echo ""
 echo "=== Health ==="
 
-BRIDGE_PORT=$(sed -n 's/^PORT_BRIDGE=//p' .env 2>/dev/null); BRIDGE_PORT=${BRIDGE_PORT:-8000}
-MCP_PORT=$(sed -n 's/^PORT_MCP=//p' .env 2>/dev/null); MCP_PORT=${MCP_PORT:-9100}
-SEARXNG_PORT=$(sed -n 's/^PORT_SEARXNG=//p' .env 2>/dev/null); SEARXNG_PORT=${SEARXNG_PORT:-8888}
-CAMOUFOX_PORT=$(sed -n 's/^PORT_CAMOUFOX=//p' .env 2>/dev/null); CAMOUFOX_PORT=${CAMOUFOX_PORT:-9223}
+BRIDGE_PORT=$(env_value PORT_BRIDGE); BRIDGE_PORT=${BRIDGE_PORT:-8000}
+MCP_PORT=$(env_value PORT_MCP); MCP_PORT=${MCP_PORT:-9100}
+SEARXNG_PORT=$(env_value PORT_SEARXNG); SEARXNG_PORT=${SEARXNG_PORT:-8888}
 
-if curl -sf "http://localhost:${BRIDGE_PORT}/health" >/dev/null 2>&1; then
+BRIDGE_HEALTH=$(curl -sf "http://localhost:${BRIDGE_PORT}/health" 2>/dev/null)
+if [ -n "$BRIDGE_HEALTH" ]; then
     ok "bridge /health"
+    # Camoufox is NOT host-published by default (the raw Playwright websocket
+    # endpoint has no auth/Origin checks), so its liveness is verified through
+    # the bridge's internal probe — reported as services.browser in /health.
+    # This also avoids the GNU-only `timeout` binary for a TCP probe.
+    BROWSER_STATUS=$(printf '%s' "$BRIDGE_HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("services", {}).get("browser", "unknown"))' 2>/dev/null || echo unknown)
+    if [ "$BROWSER_STATUS" = "up" ]; then
+        ok "camoufox browser (bridge internal probe)"
+    else
+        bad "camoufox browser down/unreachable (check 'make logs camoufox')"
+    fi
 else
     bad "bridge /health unreachable (check 'make logs bridge')"
 fi
@@ -104,13 +120,6 @@ elif curl -sf "http://localhost:${SEARXNG_PORT}/healthz" >/dev/null 2>&1; then
     ok "searxng /healthz"
 else
     bad "searxng /healthz unreachable (check 'make logs searxng')"
-fi
-
-# The Camoufox Playwright server has no HTTP endpoint — probe the TCP listener.
-if timeout 3 bash -c "cat < /dev/null > /dev/tcp/localhost/${CAMOUFOX_PORT}" 2>/dev/null; then
-    ok "camoufox WS endpoint (tcp/${CAMOUFOX_PORT})"
-else
-    bad "camoufox WS endpoint unreachable (check 'make logs camoufox')"
 fi
 
 echo ""

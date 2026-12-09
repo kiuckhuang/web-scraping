@@ -111,7 +111,7 @@ flowchart TB
     end
     subgraph internal["internal network (localhost only)"]
         searx["SearXNG\nJSON search API\n127.0.0.1:8888"]
-        camoufox["Camoufox\nanti-detect Firefox over Playwright WS\n127.0.0.1:9223"]
+        camoufox["Camoufox\nanti-detect Firefox over Playwright WS\ninternal network only"]
         valkey["Valkey\ncache and limiter"]
         guard["Egress guard\nDNS-pinned connections"]
     end
@@ -126,6 +126,16 @@ flowchart TB
 ```
 
 > **Security model:** Core services and MCP bind to `127.0.0.1` on the host by default. Set `MCP_BIND_HOST` to a non-loopback address only when remote access is intentional; a non-empty `MCP_API_KEY` is required in that mode. MCP is on the `edge` network only; it can talk to Bridge but cannot reach SearXNG, Camoufox, or Valkey directly.
+>
+> Loopback publishing still means *any website you visit* can reach these ports
+> from your browser. Defenses in depth: the Bridge rejects cross-site requests
+> (foreign `Origin` headers and `<img>`/`<script>` embeds — see
+> `reject_foreign_origin`); MCP validates `Host`/`Origin` (DNS-rebinding
+> protection) and requires its bearer token for anything proxied or
+> browser-originated; the Camoufox Playwright websocket — which has no auth and
+> is exempt from CORS — is **not published to the host at all** by default.
+> SearXNG's UI/API remains reachable from your browser by design (it is a web
+> UI); keep `PORT_SEARXNG` bound to loopback and do not port-forward it.
 
 ### Request Flow
 
@@ -157,7 +167,7 @@ sequenceDiagram
 |------------|--------------|----------------------------------------------|
 | [SearXNG](https://github.com/searxng/searxng) | 8888 (127.0.0.1) | Metasearch web UI + JSON API             |
 | [Valkey](https://github.com/valkey-io/valkey) | —     | Redis-compatible cache for SearXNG           |
-| [Camoufox](https://github.com/daijro/camoufox) | 9223 (127.0.0.1) | Anti-detect Firefox (Playwright WS endpoint) |
+| [Camoufox](https://github.com/daijro/camoufox) | — (internal only) | Anti-detect Firefox (Playwright WS endpoint; not host-published by default) |
 | Bridge     | 8000 (127.0.0.1) | Unified REST API ([FastAPI](https://fastapi.tiangolo.com/)) |
 | MCP        | 9100 (127.0.0.1 by default) | Streamable HTTP server for AI agents ([MCP](https://modelcontextprotocol.io/)) |
 | Egress guard | 8081/8082 (internal only) | DNS-pinned browser/HTTP connections; optional upstream proxy chaining |
@@ -373,7 +383,18 @@ For a **remote** connection, include the token:
 
 ## Using Camoufox Directly (Playwright WS)
 
-The `ws-camoufox` container exposes a Playwright websocket endpoint on host port 9223. You can connect your own [Playwright](https://playwright.dev/) automation directly — **your Playwright client must be the same minor version as the server (1.62.x)**, since Playwright's remote protocol rejects mismatched clients:
+The `ws-camoufox` Playwright websocket endpoint is **not published to the host
+by default**: the raw protocol has no token auth and WebSockets are exempt from
+CORS, so a host publish would let any website you visit drive your browser
+(from your own browser) — including reading named-session login contexts. The
+Bridge reaches it over the internal network, which is all normal operation
+needs.
+
+For debugging you can publish it yourself: uncomment the `ports:` entry of the
+`camoufox` service in `podman-compose.yml` (and set `PORT_CAMOUFOX` if you need
+a specific host port), then recreate the container. Your [Playwright](https://playwright.dev/)
+client must be the same minor version as the server (1.62.x), since Playwright's
+remote protocol rejects mismatched clients:
 
 ```python
 from playwright.sync_api import sync_playwright
@@ -490,12 +511,12 @@ and `make build`/`update` picks up the other tracked build changes.
 | `SEARXNG_MAX_BAN_TIME_ON_FAIL` | `120`            | Upper cap on the engine ban (s)     |
 | `SEARXNG_SUSPEND_TOO_MANY` | `180`                | How long an engine is suspended (s) after a 429 / rate-limit |
 | `EGRESS_PROXY` | (unset)                   | Stack-wide egress proxy — SearXNG engines + Camoufox browser + HTTP fast path all route through it; the per-component knobs below override it per transport |
-| `EGRESS_GUARD_HOST` | `egress-guard`            | Hostname used in the egress-guard proxy URLs (Camoufox proxy, HTTP fast path, Jina/Exa/Ceramic/TinyFish proxies); the Apple container runtime sets it to `egress-guard.<dns-domain>` at start time |
+| `EGRESS_GUARD_HOST` | `egress-guard`            | Hostname used in the single-level egress-guard proxy URLs (Camoufox proxy, HTTP fast path). The provider proxies (Jina/Exa/Ceramic/TinyFish) inline the bare `egress-guard` hostname in their defaults instead (compose cannot nest variable interpolation); on the Apple runtime `scripts/apple_compose.py` DNS-qualifies bare service hostnames via `qualify_url()` |
 | `SEARXNG_OUTGOING_PROXY` | (unset)               | Outbound proxy for engine requests; overrides `EGRESS_PROXY` for SearXNG (unset = inherit it, else direct) |
 | `SEARXNG_FORCE_OWNERSHIP` | `true`                | Force SearXNG file ownership on start (passed to the container as upstream's `FORCE_OWNERSHIP`) |
 | `SEARXNG_UWSGI_THREADS` | `4`                    | SearXNG worker thread count (passed to the container as upstream's `UWSGI_THREADS`) |
 | `CAMOUFOX_WS_URL`       | `ws://camoufox:9222/browser` | Playwright websocket endpoint (container-internal) |
-| `CAMOUFOX_PORT`         | `9222`                   | Camoufox Playwright server port inside the container (compose-fixed; the host publishes it as `PORT_CAMOUFOX`) |
+| `CAMOUFOX_PORT`         | `9222`                   | Camoufox Playwright server port inside the container (compose-fixed; host publishing is off by default — see "Using Camoufox Directly") |
 | `CAMOUFOX_MEM_LIMIT`    | `4g`                     | Camoufox container memory ceiling (not a reservation) |
 | `CAMOUFOX_PIDS_LIMIT`   | `1024`                   | Camoufox container process/thread limit |
 | `CAMOUFOX_SHM_SIZE`     | `4gb`                    | Browser shared memory (/dev/shm) size |
@@ -571,7 +592,9 @@ and `make build`/`update` picks up the other tracked build changes.
 | `TINYFISH_FETCH_URL` | `https://api.fetch.tinyfish.ai` | Fetch endpoint override (corporate gateway / API mirror) |
 | `LOG_LEVEL`             | `INFO`                   | Log level for the bridge and MCP services (`DEBUG`/`INFO`/`WARNING`/`ERROR`) |
 | `HEALTHCHECK_INTERVAL` | `60s` | Container health probe interval; successful Bridge/MCP probe logs are suppressed, errors remain visible |
-| `PORT_CAMOUFOX`         | `9223`                   | Host (loopback) port for direct access to the ws-camoufox container |
+| `PORT_CAMOUFOX`         | `9223`                   | Host (loopback) port for the ws-camoufox container — only used when you manually re-enable its `ports:` entry in the compose file (off by default: the raw WS endpoint has no auth) |
+| `CAMOUFOX_IMAGE_TAG`    | `local`                  | Tag of the locally built ws-camoufox image (`localhost/ws-camoufox:<tag>`); bump it after changing `camoufox/` so runtimes rebuild instead of reusing a stale `:local` image |
+| `TZ`                    | `UTC`                    | Timezone inside the containers (compose passes it through; the browser fingerprint timezone is derived from the proxy exit — see `CAMOUFOX_TIMEZONE`) |
 | `BRIDGE_URL`            | `http://bridge:8000`     | Bridge URL used by MCP (container-internal) |
 | `BRIDGE_TIMEOUT` | `120` | MCP-to-Bridge HTTP timeout (s); keep above search/scrape/combined budgets |
 | `MCP_CRAWL_TIMEOUT` | `1810` | MCP crawl timeout (s); keep above `CRAWL_MAX_SECONDS` |
@@ -698,7 +721,7 @@ What to know:
 - **Playwright version parity is mandatory**: the bridge and the Camoufox image must run the same Playwright *minor* (the server rejects mismatched clients with HTTP 428). Both are pinned to 1.62.x because Camoufox 0.5.9 requires `playwright<1.63`. When Camoufox ships support for a newer Playwright, bump both pins together (see AGENTS.md).
 - The browser is plain headless (`headless='virtual'`/Xvfb is not wired through Camoufox's server mode yet) and serves a **single browser instance with a fixed fingerprint**, with per-request context isolation.
 - **No persistent profile in server mode**: Playwright's `launchServer` cannot serve a persistent context over a websocket, so cookies/storage do not survive a container restart. Use **named sessions** for login persistence across scrape calls.
-- The websocket endpoint has no built-in token auth; it stays on the `internal` network and is published to `127.0.0.1:9223` only (loopback).
+- The websocket endpoint has no built-in token auth; it stays on the `internal` network and is **not published to the host** (a host publish would be reachable by any website you visit — WebSockets are CORS-exempt). Uncomment the service's `ports:` entry for debugging access; see "Using Camoufox Directly".
 - uBlock Origin ships inside the Camoufox build (fetched with the browser at build time).
 - Camoufox's remote-server mode is officially **experimental** upstream — it is nonetheless actively maintained and tracks current Firefox, which is exactly what Fortress stopped doing. If Camoufox ever stalls the way Fortress did, [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright) (patched Playwright driving real Chrome) is the smallest-change fallback, and [curl_cffi](https://github.com/lexiforest/curl_cffi) complements non-JS targets.
 

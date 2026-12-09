@@ -14,12 +14,33 @@ and the scrape half of test_jina.py. Covers:
 from __future__ import annotations
 
 import asyncio
+import socket
 
 import bridge.main as main_mod
 import bridge.tinyfish_client as tc
 import pytest
 from bridge.tinyfish_client import TinyFishError
 from fastapi import HTTPException
+
+from bridge import ssrf
+
+
+@pytest.fixture(autouse=True)
+def _reset_caches(monkeypatch):
+    """Bridge scrape cache and SSRF DNS verdicts must not leak between tests
+    (the endpoint tests resolve URLs through the SSRF guard)."""
+    monkeypatch.setattr(main_mod, "_cache_bytes", 0)
+    saved = dict(main_mod._cache)
+    main_mod._cache.clear()
+    ssrf.clear_dns_cache()
+    yield
+    main_mod._cache.clear()
+    main_mod._cache.update(saved)
+    ssrf.clear_dns_cache()
+
+
+def _public_getaddrinfo(host, port=None, family=0, type=0, proto=0, flags=0):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
 
 
 @pytest.fixture(autouse=True)
@@ -41,9 +62,13 @@ def _pin_chain(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _tinyfish_enabled(monkeypatch):
-    """Most tests exercise the enabled path; the disabled-state tests override."""
+    """Most tests exercise the enabled path; the disabled-state tests override.
+
+    TINYFISH_PROXY is pinned empty so client-construction tests stay hermetic
+    (they assert auth headers, not the deployed egress-guard proxy env)."""
     monkeypatch.setattr(tc, "TINYFISH_ENABLED", True)
     monkeypatch.setattr(tc, "TINYFISH_API_KEY", "tf_test_key")
+    monkeypatch.setattr(tc, "TINYFISH_PROXY", "")
 
 
 def _serve_json(monkeypatch, handler):
@@ -451,6 +476,7 @@ def test_search_endpoint_429_carries_retry_after(monkeypatch):
 
 
 def test_scrape_endpoint_rejects_named_sessions(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     req = main_mod.ScrapeRequest(url="https://example.com/", session="mysession")
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(main_mod.tinyfish_scrape_endpoint(req))
@@ -458,6 +484,7 @@ def test_scrape_endpoint_rejects_named_sessions(monkeypatch):
 
 
 def test_scrape_endpoint_unconfigured_returns_503(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     monkeypatch.setattr(tc, "TINYFISH_ENABLED", True)
     monkeypatch.setattr(tc, "TINYFISH_API_KEY", "")
     req = main_mod.ScrapeRequest(url="https://example.com/")
@@ -467,8 +494,43 @@ def test_scrape_endpoint_unconfigured_returns_503(monkeypatch):
 
 
 def test_scrape_endpoint_serves_result(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_getaddrinfo)
     _serve_json(monkeypatch, lambda *a: (200, _fetch_payload("# Hello"), {}))
     req = main_mod.ScrapeRequest(url="https://example.com/")
     out = asyncio.run(main_mod.tinyfish_scrape_endpoint(req))
     assert out["transport"] == "tinyfish"
     assert out["markdown"].startswith("# Hello")
+
+
+# ---------------------------------------------------------------------------
+#  Client construction — auth header + lifecycle
+# ---------------------------------------------------------------------------
+
+def test_get_client_sets_x_api_key_header_and_is_reused(monkeypatch):
+    monkeypatch.setattr(tc, "_client", None)
+    monkeypatch.setattr(tc, "TINYFISH_API_KEY", "tf_test_key")
+    first = tc._get_client()
+    try:
+        assert first.headers.get("X-API-Key") == "tf_test_key"
+        assert tc._get_client() is first
+    finally:
+        asyncio.run(first.aclose())
+
+
+def test_get_client_omits_auth_without_key(monkeypatch):
+    monkeypatch.setattr(tc, "_client", None)
+    monkeypatch.setattr(tc, "TINYFISH_API_KEY", "")
+    client = tc._get_client()
+    try:
+        assert "x-api-key" not in client.headers
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_shutdown_closes_the_pooled_client(monkeypatch):
+    monkeypatch.setattr(tc, "_client", None)
+    monkeypatch.setattr(tc, "TINYFISH_API_KEY", "tf_test_key")
+    client = tc._get_client()
+    asyncio.run(tc.shutdown())
+    assert client.is_closed
+    assert tc._client is None

@@ -19,22 +19,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Upgrade the base image's pip: python:3.12-slim ships an old pip missing the
+# Upgrade the base image's pip: the slim base ships an old pip missing the
 # 2026 security fixes (PYSEC-2026-196/1795/1796/2875/2876). pip is build-time
 # only, so this is hardening, not a runtime dependency change.
 RUN pip install --no-cache-dir -U pip
 
-# Install Python dependencies (dev extras include pytest for `make test-unit`)
-COPY pyproject.toml .
-RUN pip install --no-cache-dir -e ".[dev]"
+# Copy the source FIRST, then install: the previous editable install ran
+# before the package source existed in the image and only worked by
+# hatchling tolerance. A regular install keeps the runtime set clean.
+COPY pyproject.toml ./
+COPY bridge/ ./bridge/
+COPY tests/ ./bridge/tests/
+RUN pip install --no-cache-dir .
 
 # NOTE: We do NOT run `playwright install` — the bridge connects to the
 # Camoufox container over Playwright websocket, so it only needs
 # the Playwright Python client, not local browser binaries.
 
-# Copy the bridge application
-COPY bridge/ ./bridge/
-COPY tests/ ./bridge/tests/
+# pytest is NOT a runtime dependency. It ships as an explicit, pinned test
+# affordance so `make test-unit` can run the suite inside the deployed image
+# (AGENTS.md workflow) without dev extras becoming part of the runtime set.
+# Keep the pin in sync with the dev extra in pyproject.toml.
+RUN pip install --no-cache-dir pytest==9.2.0
 
 RUN chown -R appuser:appuser /app
 USER appuser

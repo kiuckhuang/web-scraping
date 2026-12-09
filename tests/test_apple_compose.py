@@ -360,3 +360,76 @@ def test_parse_published_port_handles_all_compose_shapes(adapter):
     assert adapter._parse_published_port("[::]:9100:9100/tcp") == ("::1", "9100")
     assert adapter._parse_published_port("8000") is None
     assert adapter._parse_published_port("") is None
+
+
+# ---------------------------------------------------------------------------
+# ensure_dns_domain: non-invasive config mutation
+
+
+@pytest.fixture()
+def dns_config(adapter, monkeypatch, tmp_path):
+    """Point CONTAINER_CONFIG at a temp file; fake the container CLI calls."""
+    config = tmp_path / "config.toml"
+    monkeypatch.setattr(adapter, "CONTAINER_CONFIG", config)
+    calls = []
+    monkeypatch.setattr(adapter, "run", lambda binary, *args, **kwargs: calls.append(list(args)) or
+                        __import__("subprocess").CompletedProcess(args=[], returncode=0))
+    states = {"running": 0}
+    monkeypatch.setattr(adapter, "container_state",
+                        lambda binary: {f"c{i}": ("Running", "") for i in range(states["running"])})
+    monkeypatch.delenv("APPLE_CONTAINER_SKIP_DNS_SETUP", raising=False)
+    monkeypatch.delenv("APPLE_CONTAINER_DNS_DOMAIN", raising=False)
+    return config, calls, states
+
+
+def test_ensure_dns_domain_writes_config_and_restarts_when_running(adapter, dns_config):
+    config, calls, states = dns_config
+    states["running"] = 2
+    domain = adapter.ensure_dns_domain("/bin/container")
+    assert domain == adapter.DNS_DOMAIN_DEFAULT
+    assert "domain" in config.read_text()
+    assert ["system", "stop"] in calls and ["system", "start"] in calls
+
+
+def test_ensure_dns_domain_skips_restart_when_idle(adapter, dns_config):
+    config, calls, states = dns_config
+    states["running"] = 0
+    adapter.ensure_dns_domain("/bin/container")
+    assert "domain" in config.read_text()
+    assert calls == []  # an idle system must not be stopped/started
+
+
+def test_ensure_dns_domain_backup_is_timestamped_and_preserves_content(adapter, dns_config, monkeypatch):
+    config, _calls, _states = dns_config
+    config.write_text("[dns]\n# user comment\n")
+    monkeypatch.setattr(adapter.time, "strftime", lambda fmt: "20990101000000")
+    adapter.ensure_dns_domain("/bin/container")
+    # The backup carries a timestamp (repeated runs cannot overwrite it) and
+    # preserves the user's original content.
+    backup = config.parent / "config.toml.bak-20990101000000"
+    assert backup.exists()
+    assert "user comment" in backup.read_text()
+
+
+def test_ensure_dns_domain_honors_domain_env(adapter, dns_config, monkeypatch):
+    config, _calls, _states = dns_config
+    monkeypatch.setenv("APPLE_CONTAINER_DNS_DOMAIN", "mystack")
+    domain = adapter.ensure_dns_domain("/bin/container")
+    assert domain == "mystack"
+    assert "mystack" in config.read_text()
+
+
+def test_ensure_dns_domain_skip_env_fails_with_instructions(adapter, dns_config, monkeypatch):
+    _config, _calls, _states = dns_config
+    monkeypatch.setenv("APPLE_CONTAINER_SKIP_DNS_SETUP", "1")
+    with pytest.raises(SystemExit) as exc:
+        adapter.ensure_dns_domain("/bin/container")
+    assert "APPLE_CONTAINER_SKIP_DNS_SETUP" in str(exc.value)
+
+
+def test_ensure_dns_domain_existing_domain_is_untouched(adapter, dns_config):
+    config, calls, _states = dns_config
+    config.write_text('[dns]\ndomain = "existing"\n')
+    domain = adapter.ensure_dns_domain("/bin/container")
+    assert domain == "existing"
+    assert calls == []  # nothing written, nothing restarted
