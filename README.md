@@ -1,5 +1,7 @@
 # Web Scrape Stack: [SearXNG](https://github.com/searxng/searxng) + [Camoufox](https://github.com/daijro/camoufox)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 A self-hosted, Podman-based search-and-scrape stack that combines:
 
 - **[SearXNG](https://github.com/searxng/searxng)** — optional privacy metasearch engine, disabled by default (`SEARXNG_ENABLED=false`) because upstream engines can block automated requests
@@ -1062,6 +1064,6 @@ ports:
 This stack combines:
 - **SearXNG** — AGPL-3.0
 - **Camoufox** — MPL-2.0
-- **Bridge + MCP** (this repo's own code) — MIT, see [LICENSE](LICENSE)
+- **Bridge + MCP** (this repo's own code) — [MITNC-1.0](https://github.com/the-shop/mitnc) (MIT + NO CLAUDE), see [LICENSE](LICENSE)
 
 Historical note: the original engine, [Tilion Fortress](https://github.com/tiliondev/fortress) (BSD-3-Clause), shipped through commit tag `fortress-last`.

@@ -3,7 +3,8 @@ name = "web-scrape-bridge"
 version = "0.1.0"
 description = "Bridge service: SearXNG search + Camoufox stealth scrape"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi==0.168.3",
     # Pinned explicitly: fastapi only sets a lower bound (starlette>=0.46.0),
