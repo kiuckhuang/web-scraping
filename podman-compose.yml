@@ -47,15 +47,15 @@ services:
   # ---------------------------------------------------------------------------
   valkey:
     profiles: ["searxng"]
-    # Pinned to 9.1.5: current stable patch on the 9.1 major — a SECURITY
-    # release (CVE-2026-125939..125947: script-debugger/RESTORE/Lua
+    # Pinned to 9.2.2: current stable release (9.2 line) — carries the 9.1.5
+    # security fixes (CVE-2026-125939..125947: script-debugger/RESTORE/Lua
     # use-after-free + heap overflows, Sentinel password disclosure and
-    # config injection, HSETEX integer overflow). Carries the earlier
-    # 9.1.4 fix (CVE-2026-130822, client-eviction UAF with
-    # maxmemory-clients) and the 2026 security fixes
+    # config injection, HSETEX integer overflow), the 9.1.4 fix
+    # (CVE-2026-130822, client-eviction UAF with maxmemory-clients) and the
+    # 2026 security fixes
     # (CVE-2025-67733, CVE-2026-21863/21864, CVE-2026-23479/23631/25243,
     # CVE-2026-56684/63639).
-    image: docker.io/valkey/valkey:9.1.5-alpine
+    image: docker.io/valkey/valkey:9.2.2-alpine
     container_name: ws-valkey
     restart: unless-stopped
     mem_limit: 256m
@@ -86,7 +86,7 @@ services:
   # ---------------------------------------------------------------------------
   searxng:
     profiles: ["searxng"]
-    image: docker.io/searxng/searxng:${SEARXNG_CHANNEL:-2026.12.6-410179429}
+    image: docker.io/searxng/searxng:${SEARXNG_CHANNEL:-2026.12.19-d32e8c0b9}
     container_name: ws-searxng
     restart: unless-stopped
     mem_limit: 1g

@@ -500,7 +500,7 @@ and `make build`/`update` picks up the other tracked build changes.
 |-------------------------|--------------------------|--------------------------------------|
 | `SEARXNG_SECRET_KEY`    | (auto-generated)         | SearXNG instance secret; rendered into `server.secret_key` and exported as upstream's `SEARXNG_SECRET` |
 | `SEARXNG_ENABLED` | `false` | Enable SearXNG searches/health probes; `make up` starts SearXNG and Valkey only when true |
-| `SEARXNG_CHANNEL`       | `2026.12.6-410179429`    | SearXNG image tag (change deliberately when updating) |
+| `SEARXNG_CHANNEL`       | `2026.12.19-d32e8c0b9`   | SearXNG image tag (change deliberately when updating) |
 | `SEARXNG_URL`           | `http://searxng:8080`    | SearXNG URL (container-internal)     |
 | `SEARXNG_CLIENT_TIMEOUT` | `18` | Bridge-to-SearXNG HTTP timeout (s), with headroom above engine timeout |
 | `SEARXNG_BREAKER_THRESHOLD` | `2` | Failed/blocked general searches before skipping SearXNG (`0` disables) |
@@ -717,8 +717,8 @@ podman volume rm web-scraping_fortress-profile
 
 What to know:
 
-- The `ws-camoufox` container pins the Camoufox package (0.5.9) **and** the browser build (`159.0-beta.43`, current official build — one step ahead of the package's `browser-pin.json`, verified end-to-end against playwright 1.62.0) at image build time — nothing is downloaded at container start. The build installer syncs release metadata, selects the exact build, explicitly accepts its prerelease status, and rejects installed-version drift even if the upstream CLI exits successfully after an error.
-- **Playwright version parity is mandatory**: the bridge and the Camoufox image must run the same Playwright *minor* (the server rejects mismatched clients with HTTP 428). Both are pinned to 1.62.x because Camoufox 0.5.9 requires `playwright<1.63`. When Camoufox ships support for a newer Playwright, bump both pins together (see AGENTS.md).
+- The `ws-camoufox` container pins the Camoucat package (`camoucat` 0.5.12, formerly Camoufox) **and** the browser build (`159.0-beta.48`, matching the package's `browser-pin.json` and paired with playwright 1.62.0) at image build time — nothing is downloaded at container start. The build installer syncs release metadata, selects the exact build, explicitly accepts its prerelease status, and rejects installed-version drift even if the upstream CLI exits successfully after an error. The GeoIP database is warmed at image build time and its mtime is pinned forward so the launcher never refreshes it at container start.
+- **Playwright version parity is mandatory**: the bridge and the Camoufox image must run the same Playwright *minor* (the server rejects mismatched clients with HTTP 428). Both are pinned to 1.62.x because Camoucat 0.5.12 (`camoucore` 0.8.3) requires `playwright<1.63`. When Camoucat ships support for a newer Playwright, bump both pins together (see AGENTS.md).
 - The browser is plain headless (`headless='virtual'`/Xvfb is not wired through Camoufox's server mode yet) and serves a **single browser instance with a fixed fingerprint**, with per-request context isolation.
 - **No persistent profile in server mode**: Playwright's `launchServer` cannot serve a persistent context over a websocket, so cookies/storage do not survive a container restart. Use **named sessions** for login persistence across scrape calls.
 - The websocket endpoint has no built-in token auth; it stays on the `internal` network and is **not published to the host** (a host publish would be reachable by any website you visit — WebSockets are CORS-exempt). Uncomment the service's `ports:` entry for debugging access; see "Using Camoufox Directly".
@@ -915,7 +915,7 @@ web-scraping/
 │   └── limiter.toml            # rate limiter config
 ├── searxng-entrypoint.sh       # renders settings, then runs upstream entrypoint
 ├── camoufox/
-│   ├── Dockerfile              # Python 3.12 + camoufox 0.5.9 + browser build (pinned)
+│   ├── Dockerfile              # Python 3.12 + camoucat 0.5.12 + browser build (pinned)
 │   └── launcher.py             # launches the Playwright websocket server
 ├── bridge/
 │   ├── Dockerfile              # Python 3.12 + FastAPI + Playwright

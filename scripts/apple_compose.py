@@ -59,7 +59,7 @@ STATE_FILE = ROOT / ".apple-container.state.json"
 DNS_DOMAIN_DEFAULT = "test"
 CONTAINER_CONFIG = Path.home() / ".config" / "container" / "config.toml"
 
-PYAML_PIN = "PyYAML==6.0.4"  # matches bridge/pyproject.toml
+PYAML_PIN = "PyYAML==6.0.5"  # matches bridge/pyproject.toml
 BOOTSTRAP_VENV = ROOT / ".venv-compose"
 
 

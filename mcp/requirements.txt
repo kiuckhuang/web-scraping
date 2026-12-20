@@ -1,7 +1,7 @@
-mcp==2.3.0
+mcp==2.4.0
 httpx==0.29.0
-uvicorn==0.56.0
-# Pinned explicitly: mcp 2.3.0 only sets lower bounds (starlette>=0.27,
+uvicorn==0.58.0
+# Pinned explicitly: mcp 2.4.0 only sets lower bounds (starlette>=0.27,
 # pyjwt>=2.10.1), so without these the image silently pulls transitive deps
 # that may predate the security fixes (Starlette CVE-2026-48710 "BadHost" +
 # CVE-2026-48817/48818/54282/54283; PyJWT CVE-2026-32597 + the 48522..48526
@@ -10,6 +10,6 @@ uvicorn==0.56.0
 # PyJWKClient redirect + refresh-flood (GHSA-9v7f-9g4p-ffgj, GHSA-2gx3-rcp4-g85q)).
 # pydantic is transitive through the mcp SDK; pin it to the version the
 # bridge pins so both images build reproducibly from the same resolver result.
-starlette==1.10.0
+starlette==1.11.2
 pyjwt[crypto]==2.15.1
 pydantic==2.14.4

@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install "ruff==0.17.6"
+      - run: pip install "ruff==0.17.8"
       - run: ruff check .
       # Shell syntax check (bash 5 on CI; scripts must also stay bash-3.2-safe
       # for stock macOS — avoid bash-4-only expansions in scripts/*.sh).

@@ -18,8 +18,9 @@ def test_exact_browser_install(monkeypatch, actual):
     spec.loader.exec_module(installer)
     calls = []
     selected = []
-    cli = ModuleType("camoufox.__main__")
-    package = ModuleType("camoufox.pkgman")
+    cli = ModuleType("camoucore.camoucat.__main__")
+    multiversion = ModuleType("camoucat.multiversion")
+    package = ModuleType("camoucat.pkgman")
 
     class Update:
         def __init__(self, **kwargs):
@@ -28,17 +29,20 @@ def test_exact_browser_install(monkeypatch, actual):
         def update(self, **kwargs):
             assert kwargs == {"i_know_what_im_doing": True}
 
-    cli.CamoufoxUpdate = Update
-    cli.load_repo_cache = lambda: {"repos": [{"name": "Official", "versions": [
+    cli.CamoucatUpdate = Update
+    multiversion.load_repo_cache = lambda: {"repos": [{"name": "Official", "versions": [
         {"version": "158.0.1", "build": "beta.41", "url": "https://example.com/browser.zip", "is_prerelease": True},
     ]}]}
     package.AvailableVersion = lambda **kwargs: kwargs
     package.Version = lambda *args: args
     package.RepoConfig = SimpleNamespace(find_by_name=lambda name: "official")
     package.installed_verstr = lambda: actual
-    monkeypatch.setitem(sys.modules, "camoufox", ModuleType("camoufox"))
-    monkeypatch.setitem(sys.modules, "camoufox.__main__", cli)
-    monkeypatch.setitem(sys.modules, "camoufox.pkgman", package)
+    monkeypatch.setitem(sys.modules, "camoucat", ModuleType("camoucat"))
+    monkeypatch.setitem(sys.modules, "camoucore", ModuleType("camoucore"))
+    monkeypatch.setitem(sys.modules, "camoucore.camoucat", ModuleType("camoucore.camoucat"))
+    monkeypatch.setitem(sys.modules, "camoucore.camoucat.__main__", cli)
+    monkeypatch.setitem(sys.modules, "camoucat.multiversion", multiversion)
+    monkeypatch.setitem(sys.modules, "camoucat.pkgman", package)
     monkeypatch.setattr(installer.subprocess, "run", lambda command, **kwargs: calls.append(command))
     monkeypatch.setenv("EXPECTED_BROWSER_VERSION", "158.0.1-beta.41")
     if actual != "158.0.1-beta.41":
@@ -46,6 +50,6 @@ def test_exact_browser_install(monkeypatch, actual):
             installer.main()
     else:
         installer.main()
-    assert calls[0][-1] == "sync"
+    assert calls[0][-2:] == ["camoucat", "sync"]
     assert calls[1][-1] == "official/prerelease/158.0.1-beta.41"
     assert selected[0]["version"] == ("beta.41", "158.0.1")

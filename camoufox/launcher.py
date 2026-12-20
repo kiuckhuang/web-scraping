@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
-from camoufox.server import launch_server
+from camoucat.server import launch_server
 
 # The launcher is the container's main process — INFO logs (proxy/geoip state,
 # fail-open retries) must be visible in `podman logs ws-camoufox`.
@@ -82,7 +82,7 @@ def _geoip_enabled(proxy: dict[str, str] | None) -> bool:
     if proxy is None and raw in {"", "auto"}:
         return False  # no proxy and not explicitly requested — host IP adds nothing
     try:
-        from camoufox.geolocation import get_mmdb_path
+        from camoucore.geolocation import get_mmdb_path
 
         db = Path(get_mmdb_path("ipv4"))
         if not db.exists():

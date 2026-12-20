@@ -48,13 +48,13 @@ covers the conventions and non-obvious decisions you must not regress.
    client is `bridge/bridge/browser_client.py`, connecting over Playwright's
    websocket protocol (`firefox.connect`), NOT CDP. The Chromium CDP
    Host-header workaround is gone with CDP — don't reinvent it.
-4. **Playwright client/server version parity (Camoufox)** — Playwright's
-   remote protocol enforces *minor*-version parity (the server rejects
-   mismatched clients with HTTP 428), and the camoufox image's driver is
-   pinned by camoufox 0.5.9 to playwright 1.62.x. `bridge/pyproject.toml`
-   therefore pins `playwright==1.62.0`. Bump the bridge pin and the camoufox
-   Dockerfile pin **together**, and only once Camoufox upstream supports the
-   new minor.
+4. **Playwright client/server version parity (Camoufox/Camoucat)** —
+   Playwright's remote protocol enforces *minor*-version parity (the server
+   rejects mismatched clients with HTTP 428), and the camoufox image's driver
+   is pinned by camoucat 0.5.12 (`camoucore` 0.8.3) to playwright 1.62.x.
+   `bridge/pyproject.toml` therefore pins `playwright==1.62.0`. Bump the
+   bridge pin and the camoufox Dockerfile pin **together**, and only once
+   Camoucat upstream supports the new minor.
 5. **SSRF defense in depth** — URLs are validated at the bridge edge
    (`_validate_public_url`), again per search-result URL, and again inside the
    browser (`_guard_request` intercepts redirects/subresources). Unresolvable
@@ -89,10 +89,12 @@ covers the conventions and non-obvious decisions you must not regress.
    Playwright clients cannot address a bridge-created named context by name.
 10. **Proxy + GeoIP** — browser egress is configured via `CAMOUFOX_PROXY_*`
     env in the ws-camoufox container (never per-scrape). The GeoIP database
-    is warmed at image build time (`camoufox[geoip]` + `download_mmdb()` in
-    the Dockerfile) — never download it at container start. `CAMOUFOX_GEOIP`
-    auto-enables with a proxy; the launcher retries once without geoip if the
-    launch-time IP lookup fails, so a flaky lookup cannot crash-loop.
+    is warmed at image build time (`camoucat[geoip]` + `download_mmdb()` in
+    the Dockerfile), and its mtime is pinned forward in the image so
+    camoucore's weekly auto-refresh never downloads at container start.
+    `CAMOUFOX_GEOIP` auto-enables with a proxy; the launcher retries once
+    without geoip if the launch-time IP lookup fails, so a flaky lookup cannot
+    crash-loop.
 11. **Jina AI is opt-in and last-resort** — `JINA_ENABLED=false` by default;
     when enabled, `s.jina.ai` (search) only fires after the enabled SearXNG/browser
     SERPs return nothing, and `r.jina.ai` (scrape) only after the Camoufox
