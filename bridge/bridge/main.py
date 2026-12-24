@@ -1468,4 +1468,9 @@ async def tinyfish_scrape_endpoint(req: ScrapeRequest) -> dict[str, Any]:
 if __name__ == "__main__":
     host = os.environ.get("BRIDGE_HOST", "0.0.0.0")
     port = int(os.environ.get("BRIDGE_PORT", "8000"))
-    uvicorn.run("bridge.main:app", host=host, port=port, reload=False)
+    level = os.environ.get("LOG_LEVEL", "INFO").upper()
+    if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        level = "INFO"
+    # The request middleware already logs every non-health request through the
+    # redacting logger; disable Uvicorn's duplicate access line.
+    uvicorn.run(app, host=host, port=port, log_level=level.lower(), access_log=False)

@@ -32,4 +32,6 @@ USER appuser
 
 EXPOSE 9100
 
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "9100"]
+# Run the module entrypoint so LOG_LEVEL controls Uvicorn and access logging
+# stays off (the ASGI router logs /mcp requests itself through the redacting logger).
+CMD ["python", "server.py"]

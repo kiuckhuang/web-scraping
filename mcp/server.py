@@ -1360,4 +1360,9 @@ if __name__ == "__main__":
         )
     auth_mode = "open" if not MCP_API_KEY else f"bearer-token for untrusted sources (trusted: {', '.join(sorted(_trusted_cidrs()))})"
     logger.info("MCP server starting on %s:%d (auth: %s)", MCP_LISTEN_HOST, MCP_PORT, auth_mode)
-    uvicorn.run(app, host=MCP_LISTEN_HOST, port=MCP_PORT, log_level="info")
+    level = os.environ.get("LOG_LEVEL", "INFO").upper()
+    if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        level = "INFO"
+    # The ASGI router logs /mcp requests itself through the redacting logger;
+    # disable Uvicorn's duplicate access line.
+    uvicorn.run(app, host=MCP_LISTEN_HOST, port=MCP_PORT, log_level=level.lower(), access_log=False)

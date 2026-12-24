@@ -55,4 +55,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=5s --retries=3 --start-period=15s \
     CMD curl -sf http://localhost:8000/health || exit 1
 
-CMD ["uvicorn", "bridge.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run the module entrypoint so LOG_LEVEL controls Uvicorn and access logging
+# stays off (bridge.main logs requests itself through the redacting logger).
+CMD ["python", "-m", "bridge.main"]
