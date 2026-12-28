@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -271,6 +274,31 @@ def test_health_deadline_uses_compose_fields(adapter):
     assert adapter.health_deadline(slow) >= 300
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_stalled_health_probe_respects_both_timeouts(adapter, monkeypatch, recovers):
+    service = svc(adapter, "bridge", healthcheck={"test": ["CMD", "check"], "timeout": "1500ms"})
+    now = 0.0
+    attempts = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def probe(args, *, timeout, **kwargs):
+        attempts.append(timeout)
+        if recovers and len(attempts) == 2:
+            return subprocess.CompletedProcess(args, 0)
+        advance(timeout)
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(adapter, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    monkeypatch.setattr(adapter, "health_deadline", lambda service: 4.0)
+    monkeypatch.setattr(adapter.subprocess, "run", probe)
+    assert adapter.wait_healthy("container", service) is recovers
+    assert attempts == [1.5, 0.5]
+    assert now <= 4.0
+
+
 def test_parse_dns_domains_table(adapter):
     assert adapter._parse_dns_domains("DOMAIN\n") == set()
     assert adapter._parse_dns_domains("DOMAIN\ntest\n") == {"test"}
@@ -333,6 +361,40 @@ def test_stack_fingerprint_tracks_env_changes(adapter, monkeypatch):
     services_after, _ = adapter.parse_compose(domain="test")
     after = adapter.stack_fingerprint([services_after["mcp"]], values)
     assert before != after
+
+
+@pytest.mark.parametrize("change", [None, "missing", "memory", "shm", "capability", "ip"])
+def test_up_reuses_only_matching_dns_containers(adapter, monkeypatch, tmp_path, change):
+    service = svc(adapter, "bridge", image="bridge:test", mem_limit="1g")
+    calls = []
+    monkeypatch.setattr(adapter, "ROOT", tmp_path)
+    monkeypatch.setattr(adapter, "STATE_FILE", tmp_path / "state")
+    monkeypatch.setattr(adapter, "find_binary", lambda: "container")
+    monkeypatch.setattr(adapter, "ensure_dns_domain", lambda binary: "test")
+    monkeypatch.setattr(adapter, "registered_dns_domains", lambda binary: set() if change == "ip" else {"test"})
+    monkeypatch.setattr(adapter, "parse_compose", lambda domain: ({"bridge": service}, []))
+    monkeypatch.setattr(adapter, "env_values", lambda: {})
+    monkeypatch.setattr(adapter, "container_state", lambda binary: {"ws-bridge": ("running", "192.0.2.1")})
+    monkeypatch.setattr(adapter, "_warn_if_publishing_blocked", lambda *args: None)
+
+    def run(binary, *args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(adapter, "run", run)
+    if change != "missing":
+        adapter._write_state(adapter.stack_fingerprint([service], {}))
+    if change == "memory":
+        service.mem_limit = "2g"
+    elif change == "shm":
+        service.shm_size = "512m"
+    elif change == "capability":
+        service.cap_drop = ["ALL"]
+
+    assert adapter.cmd_up(SimpleNamespace(force=False)) == 0
+    lifecycle = [args[0] for args in calls if args[0] in ("delete", "run", "start")]
+    assert lifecycle == ([] if change is None else ["delete", "run"])
+    assert adapter._read_state() == adapter.stack_fingerprint([service], {})
 
 
 def test_write_private_env_file_is_private(adapter):
@@ -427,9 +489,30 @@ def test_ensure_dns_domain_skip_env_fails_with_instructions(adapter, dns_config,
     assert "APPLE_CONTAINER_SKIP_DNS_SETUP" in str(exc.value)
 
 
-def test_ensure_dns_domain_existing_domain_is_untouched(adapter, dns_config):
+@pytest.mark.parametrize("skip", ["0", "1"])
+def test_ensure_dns_domain_existing_domain_is_untouched(adapter, dns_config, monkeypatch, skip):
     config, calls, _states = dns_config
+    monkeypatch.setenv("APPLE_CONTAINER_SKIP_DNS_SETUP", skip)
     config.write_text('[dns]\ndomain = "existing"\n')
     domain = adapter.ensure_dns_domain("/bin/container")
     assert domain == "existing"
     assert calls == []  # nothing written, nothing restarted
+
+
+def test_dns_setup_preserves_commented_table(adapter, dns_config):
+    config, _, _ = dns_config
+    config.write_text("[dns] # local resolver\nport = 53\n")
+    domain = adapter.ensure_dns_domain("container")
+    assert tomllib.loads(config.read_text())["dns"] == {"port": 53, "domain": domain}
+    assert "# local resolver" in config.read_text()
+
+
+@pytest.mark.parametrize("original", ["[broken", 'dns = { port = 53 }', '[dns]\ndomain = ""', 'dns = 42'])
+def test_dns_setup_stops_before_unsafe_edit(adapter, dns_config, original):
+    config, calls, states = dns_config
+    states["running"] = 1
+    config.write_text(original)
+    with pytest.raises(SystemExit, match="config.toml"):
+        adapter.ensure_dns_domain("container")
+    assert config.read_text() == original
+    assert calls == []

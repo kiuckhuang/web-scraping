@@ -357,9 +357,11 @@ def find_binary() -> str:
     )
 
 
-def run(binary: str, *args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+def run(
+    binary: str, *args: str, check: bool = True, capture: bool = False, timeout: float | None = None
+) -> subprocess.CompletedProcess:
     result = subprocess.run(
-        [binary, *args], cwd=ROOT, check=False, text=True,
+        [binary, *args], cwd=ROOT, check=False, text=True, timeout=timeout,
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
     )
@@ -383,9 +385,11 @@ def read_dns_domain() -> str:
     try:
         config = tomllib.loads(CONTAINER_CONFIG.read_text())
     except tomllib.TOMLDecodeError as exc:
-        print(f"warning: cannot parse {CONTAINER_CONFIG}: {exc}")
-        return ""
-    return str((config.get("dns") or {}).get("domain", ""))
+        raise SystemExit(f"Cannot parse {CONTAINER_CONFIG}: {exc}") from exc
+    dns = config.get("dns", {})
+    if not isinstance(dns, dict) or not isinstance(dns.get("domain", ""), str):
+        raise SystemExit(f"Expected a [dns] table with a string domain in {CONTAINER_CONFIG}")
+    return dns.get("domain", "").strip()
 
 
 def ensure_dns_domain(binary: str, default: str = DNS_DOMAIN_DEFAULT) -> str:
@@ -402,23 +406,31 @@ def ensure_dns_domain(binary: str, default: str = DNS_DOMAIN_DEFAULT) -> str:
     - APPLE_CONTAINER_SKIP_DNS_SETUP=1 opts out of the mutation entirely and
       fails with instructions instead, for users who manage the config by hand.
     """
+    domain = read_dns_domain()
+    if domain:
+        return domain
     if os.environ.get("APPLE_CONTAINER_SKIP_DNS_SETUP", "").strip().lower() in ("1", "true", "yes", "on"):
         raise SystemExit(
             "APPLE_CONTAINER_SKIP_DNS_SETUP is set, but no container DNS domain is configured — "
             f'add [dns] domain = "<name>" to {CONTAINER_CONFIG} yourself, '
             "or unset the variable to let this script configure it"
         )
-    domain = read_dns_domain()
-    if domain:
-        return domain
     CONTAINER_CONFIG.parent.mkdir(parents=True, exist_ok=True)
     existing = CONTAINER_CONFIG.read_text() if CONTAINER_CONFIG.exists() else ""
+    domain = os.environ.get("APPLE_CONTAINER_DNS_DOMAIN", "").strip() or default
+    updated = _inject_dns_domain(existing, domain)
+    # Inline tables and empty domain keys can conflict with a new TOML entry.
+    try:
+        parsed = tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as exc:
+        raise SystemExit(f"Set the DNS domain manually in {CONTAINER_CONFIG}: {exc}") from exc
+    if parsed.get("dns", {}).get("domain") != domain:
+        raise SystemExit(f"Set the DNS domain manually in {CONTAINER_CONFIG}")
     if existing:
         backup = CONTAINER_CONFIG.with_name(f"{CONTAINER_CONFIG.name}.bak-{time.strftime('%Y%m%d%H%M%S')}")
         backup.write_text(existing)
         print(f"backed up {CONTAINER_CONFIG} to {backup}")
-    domain = os.environ.get("APPLE_CONTAINER_DNS_DOMAIN", "").strip() or default
-    CONTAINER_CONFIG.write_text(_inject_dns_domain(existing, domain))
+    CONTAINER_CONFIG.write_text(updated)
     print(f"configured container DNS domain \"{domain}\" in {CONTAINER_CONFIG}")
     running = sum(1 for state, _ in container_state(binary).values() if state.lower().startswith("run"))
     if running:
@@ -432,12 +444,13 @@ def ensure_dns_domain(binary: str, default: str = DNS_DOMAIN_DEFAULT) -> str:
 
 def _inject_dns_domain(config: str, domain: str) -> str:
     """Insert `domain` under an existing [dns] table, else append a new one."""
+    entry = f"domain = {json.dumps(domain, ensure_ascii=False)}"
     lines = config.splitlines()
     for index, line in enumerate(lines):
-        if line.strip() == "[dns]":
-            return "\n".join([*lines[:index + 1], f'domain = "{domain}"', *lines[index + 1:]]) + "\n"
+        if re.fullmatch(r"\s*\[\s*dns\s*\]\s*(?:#.*)?", line):
+            return "\n".join([*lines[:index + 1], entry, *lines[index + 1:]]) + "\n"
     text = config if not config or config.endswith("\n") else f"{config}\n"
-    return f"{text}[dns]\ndomain = \"{domain}\"\n"
+    return f"{text}[dns]\n{entry}\n"
 
 
 # ---------------------------------------------------------------------------
@@ -534,12 +547,10 @@ def stack_fingerprint(services: list[Service], values: dict[str, str]) -> str:
     payload = {}
     for svc in services:
         payload[svc.name] = {
-            "image": svc.image,
-            "command": svc.command,
-            "entrypoint": svc.entrypoint,
+            # Hash the actual creation options (including memory, shm and
+            # capabilities), without the random path of the temporary env file.
+            "argv": run_argv("container", svc, {}),
             "environment": service_env(svc, values),
-            "ports": svc.ports,
-            "volumes": svc.volumes,
         }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -664,10 +675,10 @@ def health_deadline(svc: Service) -> float:
 def _duration(value: Any, default: float) -> float:
     if value is None:
         return default
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(s|m|h)?", str(value).strip(), re.IGNORECASE)
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(ms|s|m|h)?", str(value).strip(), re.IGNORECASE)
     if not match:
         return default
-    factor = {"s": 1.0, "m": 60.0, "h": 3600.0}.get((match.group(2) or "s").lower(), 1.0)
+    factor = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}[(match.group(2) or "s").lower()]
     return float(match.group(1)) * factor
 
 
@@ -676,11 +687,18 @@ def wait_healthy(binary: str, svc: Service) -> bool:
     if not svc.healthcheck:
         return True
     argv = health_argv(svc)
+    timeout = _duration(svc.healthcheck.get("timeout"), 5.0)
     deadline = time.monotonic() + health_deadline(svc)
-    while time.monotonic() < deadline:
-        if run(binary, "exec", svc.container_name, *argv, check=False, capture=True).returncode == 0:
-            return True
-        time.sleep(2.0)
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            probe = run(binary, "exec", svc.container_name, *argv, check=False, capture=True,
+                        timeout=min(timeout, remaining))
+        except subprocess.TimeoutExpired:
+            pass  # A stalled probe counts as a failed attempt.
+        else:
+            if probe.returncode == 0:
+                return True
+        time.sleep(max(0.0, min(2.0, deadline - time.monotonic())))
     return False
 
 
@@ -718,10 +736,9 @@ def cmd_up(args: argparse.Namespace) -> int:
     # their environment is frozen at creation time.
     fingerprint = stack_fingerprint(selected, values)
     previous = _read_state()
-    config_changed = previous is not None and previous != fingerprint
-    if config_changed:
-        print("stack configuration changed since the last up — recreating containers")
-    recreate_all = not dns_mode or config_changed
+    # Without a recorded successful up, existing containers may have stale
+    # settings (e.g. after an interrupted first deployment).
+    recreate_all = not dns_mode or previous != fingerprint
     states = container_state(binary)
     if not searxng_enabled(values):
         for name in ("ws-searxng", "ws-valkey"):

@@ -47,8 +47,9 @@ def test_pyyaml_pin_matches_between_bridge_and_apple_adapter():
     adapter_pins = _pinned(adapter, "PyYAML")
     assert bridge_pins, "no PyYAML pin found in bridge/pyproject.toml"
     assert adapter_pins, "no PYAML_PIN found in scripts/apple_compose.py"
-    assert bridge_pins == adapter_pins, (
-        f"PyYAML pin drift: bridge={bridge_pins} adapter={adapter_pins}"
+    ci_pins = _pinned(_read(".github/workflows/ci.yml"), "PyYAML")
+    assert bridge_pins == adapter_pins == ci_pins, (
+        f"PyYAML pin drift: bridge={bridge_pins} adapter={adapter_pins} ci={ci_pins}"
     )
 
 
@@ -71,6 +72,6 @@ def test_pytest_pin_matches_between_images_and_bridge_dev_extra():
     """pytest ships in both images solely for the in-container `make test-unit`
     workflow; keep the pins aligned with the bridge dev extra."""
     pins = set()
-    for rel in ("bridge/pyproject.toml", "bridge/Dockerfile", "mcp/Dockerfile"):
+    for rel in ("bridge/pyproject.toml", "bridge/Dockerfile", "mcp/Dockerfile", ".github/workflows/ci.yml"):
         pins |= _pinned(_read(rel), "pytest")
     assert len(pins) == 1, f"pytest pin drift across files: {sorted(pins)}"

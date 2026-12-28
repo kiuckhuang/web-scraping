@@ -7,8 +7,10 @@ behavior.
 """
 
 import asyncio
+import logging
 
 import bridge.main as main_mod
+import httpx
 import pytest
 
 
@@ -51,6 +53,52 @@ def _run(q: str = "q", **kwargs) -> dict:
 
 def _boom(*_a, **_k):
     raise RuntimeError("connection refused")
+
+
+def test_concurrent_search_timings_follow_request_ids(monkeypatch, caplog):
+    async def search(query, **kwargs):
+        await asyncio.sleep(0)
+        return _searxng_response([_hit()] if query == "first" else [])
+
+    monkeypatch.setattr(main_mod, "searxng_search", search)
+    monkeypatch.setattr(main_mod, "SEARCH_FALLBACK_BING", False)
+    monkeypatch.setattr(main_mod, "SEARCH_FALLBACK_BROWSER", False)
+
+    async def run():
+        transport = httpx.ASGITransport(app=main_mod.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await asyncio.gather(
+                client.get("/search?q=first", headers={"X-Request-ID": "one"}),
+                client.get("/search?q=second", headers={"X-Request-ID": "two"}),
+            )
+
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        responses = asyncio.run(run())
+    assert [r.headers["x-request-id"] for r in responses] == ["one", "two"]
+    timings = [m for m in caplog.messages if m.startswith("operation=search")]
+    assert len(timings) == 2
+    assert any("status=ok" in m and "req=one" in m for m in timings)
+    assert any("status=empty" in m and "req=two" in m for m in timings)
+
+
+def test_empty_cloud_search_survives_later_provider_failure(monkeypatch, caplog):
+    monkeypatch.setattr(main_mod, "SEARXNG_ENABLED", False)
+    monkeypatch.setattr(main_mod, "SEARCH_FALLBACK_BROWSER", False)
+    monkeypatch.setattr(main_mod, "TINYFISH_SEARCH_FALLBACK", True)
+    monkeypatch.setattr(main_mod, "JINA_SEARCH_FALLBACK", True)
+
+    async def empty(query, **kwargs):
+        return {"query": query, "results": [], "number_of_results": 0}
+
+    monkeypatch.setattr(main_mod, "tinyfish_search", empty)
+    monkeypatch.setattr(main_mod, "jina_search", _boom)
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        result = _run("private query")
+    assert result["results"] == []
+    assert result["provider"] == "tinyfish"
+    assert [(a["provider"], a["status"]) for a in result["attempts"]] == [("tinyfish", "empty"), ("jina", "unavailable")]
+    assert "operation=search provider=tinyfish status=empty seconds=" in caplog.text
+    assert "private query" not in caplog.text
 
 
 # ---------------------------------------------------------------------------

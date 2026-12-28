@@ -48,6 +48,18 @@ jobs:
       - run: pip install -e "bridge/.[dev]"
       - run: python -m pytest bridge/tests tests -q
 
+  test-apple-adapter:
+    name: Apple runtime adapter (mocked CLI)
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "pytest==9.2.0" "PyYAML==6.0.5"
+      - run: python -m pytest tests/test_apple_compose.py tests/test_operations.py -q
+
   test-mcp:
     name: MCP unit tests
     runs-on: ubuntu-latest
@@ -66,8 +78,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: docker compose -f podman-compose.yml config --quiet
-      - run: SEARXNG_ENABLED=true docker compose -f podman-compose.yml --profile searxng config --quiet
+      - run: python3 scripts/compose.py --runtime docker config --quiet
+      - run: SEARXNG_ENABLED=true python3 scripts/compose.py --runtime docker config --quiet
       - run: docker build --build-arg APP_UID=1000 --build-arg APP_GID=1000 -t web-scrape-bridge bridge
       - run: docker build --build-arg APP_UID=1000 --build-arg APP_GID=1000 -t web-scrape-mcp mcp
       - run: docker build --build-arg APP_UID=1000 --build-arg APP_GID=1000 -t web-scrape-camoufox camoufox

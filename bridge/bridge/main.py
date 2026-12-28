@@ -169,6 +169,7 @@ _search_cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
 # outlive the outer HTTP budget (e.g. search 75s + scrape 90s inside a 110s
 # /search_and_scrape).
 _request_deadline: ContextVar[float | None] = ContextVar("bridge_request_deadline", default=None)
+_request_id: ContextVar[str] = ContextVar("bridge_request_id", default="-")
 
 
 def _remaining(default: float) -> float:
@@ -278,7 +279,11 @@ async def request_id_middleware(request, call_next):
     """
     supplied = request.headers.get("X-Request-ID") or ""
     rid = supplied if _REQUEST_ID_RE.fullmatch(supplied) else uuid.uuid4().hex[:8]
-    response = await call_next(request)
+    token = _request_id.set(rid)
+    try:
+        response = await call_next(request)
+    finally:
+        _request_id.reset(token)
     response.headers["X-Request-ID"] = rid
     if request.url.path != "/health":  # keep healthchecks out of the logs
         logger.info("req=%s %s %s -> %s", rid, request.method, request.url.path, response.status_code)
@@ -559,7 +564,7 @@ async def _stage_searxng(
             max_results=max_results,
         ), timeout=SEARCH_STAGE_SECONDS)
     except Exception as exc:
-        logger.warning("SearXNG search failed for %r: %s", q, exc)
+        logger.warning("SearXNG search failed: %s", type(exc).__name__)
         return None
 
 
@@ -571,7 +576,7 @@ async def _stage_bing(
 
     The shipped settings template keeps bing registered but disabled for
     category searches, so the bang can select it without polluting normal
-    results. None on error/empty.
+    results. None on error.
     """
     try:
         bing = await asyncio.wait_for(searxng_search(
@@ -581,16 +586,9 @@ async def _stage_bing(
             safesearch=safesearch,
             max_results=max_results,
         ), timeout=SEARCH_STAGE_SECONDS)
-        if bing.get("results"):
-            bing["query"] = q
-            bing["fallback"] = "bing"
-            # Surface the *primary* merge's unresponsive engines — that is
-            # the gap the client needs to know about, not the bing query's.
-            bing["unresponsive_engines"] = unresponsive
-            logger.info("Search fallback served %d results via bing for %r", len(bing["results"]), q)
-            return bing
+        return {**bing, "query": q, "fallback": "bing", "unresponsive_engines": unresponsive}
     except Exception as exc:
-        logger.warning("Bing fallback failed for %r: %s", q, exc)
+        logger.warning("Bing fallback failed: %s", type(exc).__name__)
     return None
 
 
@@ -618,10 +616,6 @@ async def _stage_browser(
             for r in normalize_results(web.get("results", []), max_results)
             if r.get("url")
         ]
-        if results:
-            logger.info("Search fallback served %d results via browser:%s for %r", len(results), web.get("engine"), q)
-        else:
-            logger.info("Browser search returned no results for %r (engine=%s)", q, web.get("engine"))
         # A healthy-but-empty SERP is still a response: return it (the caller
         # keeps trying other providers, then serves the empty result instead
         # of a misleading 502 when nothing better is available).
@@ -635,85 +629,16 @@ async def _stage_browser(
             served["fallback"] = f"browser:{web.get('engine')}"
         return served
     except Exception as exc:
-        logger.warning("Browser search fallback failed for %r: %s", q, exc)
+        logger.warning("Browser search fallback failed: %s", type(exc).__name__)
     return None
 
 
-async def _stage_tinyfish(q: str, *, max_results: int, unresponsive: list) -> dict[str, Any] | None:
-    """TinyFish stage (api.search.tinyfish.ai) — the FREE-tier cloud fallback:
-    consulted after every self-hosted stage failed but BEFORE the paid Jina/
-    Exa/Ceramic fallbacks (free transports are tried before paid ones).
-    Results are normalized to the SearXNG shape; search returns snippets only,
-    so there is no server-side page channel to reuse.
-    """
-    try:
-        served = await asyncio.wait_for(tinyfish_search(q, max_results=max_results), timeout=SEARCH_STAGE_SECONDS)
-    except Exception as exc:
-        logger.warning("TinyFish search fallback failed for %r: %s", q, exc)
-        return None
-    if served.get("results"):
-        served["fallback"] = "tinyfish"
-        served["unresponsive_engines"] = unresponsive
-        logger.info("Search fallback served %d results via tinyfish for %r", len(served["results"]), q)
-        return served
-    return None
-
-
-async def _stage_jina(q: str, *, max_results: int, unresponsive: list) -> dict[str, Any] | None:
-    """Jina AI stage (s.jina.ai) — the LAST resort: only consulted after
-    SearXNG and the browser SERPs both failed. Results are normalized to the
-    SearXNG shape; the full page reads Jina performed server-side ride along
-    under "jina_pages" for /search_and_scrape to reuse (stripped by /search).
-    """
-    try:
-        served = await asyncio.wait_for(jina_search(q, max_results=max_results), timeout=SEARCH_STAGE_SECONDS)
-    except Exception as exc:
-        logger.warning("Jina search fallback failed for %r: %s", q, exc)
-        return None
-    if served.get("results"):
-        served["fallback"] = "jina"
-        served["unresponsive_engines"] = unresponsive
-        logger.info("Search fallback served %d results via jina for %r", len(served["results"]), q)
-        return served
-    return None
-
-
-async def _stage_exa(q: str, *, max_results: int, unresponsive: list) -> dict[str, Any] | None:
-    """Exa stage (api.exa.ai /search) — fires only after every self-hosted
-    stage AND the Jina fallback returned nothing (or Jina is disabled).
-    Results are normalized to the SearXNG shape; the page texts Exa fetched
-    server-side ride along under "exa_pages" for /search_and_scrape to reuse
-    (stripped by /search).
-    """
-    try:
-        served = await asyncio.wait_for(exa_search(q, max_results=max_results), timeout=SEARCH_STAGE_SECONDS)
-    except Exception as exc:
-        logger.warning("Exa search fallback failed for %r: %s", q, exc)
-        return None
-    if served.get("results"):
-        served["fallback"] = "exa"
-        served["unresponsive_engines"] = unresponsive
-        logger.info("Search fallback served %d results via exa for %r", len(served["results"]), q)
-        return served
-    return None
-
-
-async def _stage_ceramic(q: str, *, max_results: int, unresponsive: list) -> dict[str, Any] | None:
-    """Ceramic stage (api.ceramic.ai /search) — fires only after every
-    self-hosted stage AND the Jina and Exa fallbacks returned nothing (or are
-    disabled). Search-only transport: Ceramic has no contents endpoint.
-    """
-    try:
-        served = await asyncio.wait_for(ceramic_search(q, max_results=max_results), timeout=SEARCH_STAGE_SECONDS)
-    except Exception as exc:
-        logger.warning("Ceramic search fallback failed for %r: %s", q, exc)
-        return None
-    if served.get("results"):
-        served["fallback"] = "ceramic"
-        served["unresponsive_engines"] = unresponsive
-        logger.info("Search fallback served %d results via ceramic for %r", len(served["results"]), q)
-        return served
-    return None
+def _provider_timing(operation: str, provider: str, status: str, started: float) -> float:
+    seconds = round(time.monotonic() - started, 3)
+    level = logging.INFO if status in ("ok", "empty", "escalated") else logging.WARNING
+    logger.log(level, "operation=%s provider=%s status=%s seconds=%.3f req=%s",
+               operation, provider, status, seconds, _request_id.get())
+    return seconds
 
 
 async def _search_with_fallbacks(
@@ -781,14 +706,13 @@ async def _run_search_chain(
             + (["bing"] if SEARCH_FALLBACK_BING else [])
             + (["browser"] if SEARCH_FALLBACK_BROWSER else [])
         )
-    if TINYFISH_SEARCH_FALLBACK:
-        stage_names.append("tinyfish")
-    if JINA_SEARCH_FALLBACK:
-        stage_names.append("jina")
-    if EXA_SEARCH_FALLBACK:
-        stage_names.append("exa")
-    if CERAMIC_SEARCH_FALLBACK:
-        stage_names.append("ceramic")
+    cloud = {name: search for name, enabled, search in (
+        ("tinyfish", TINYFISH_SEARCH_FALLBACK, tinyfish_search),
+        ("jina", JINA_SEARCH_FALLBACK, jina_search),
+        ("exa", EXA_SEARCH_FALLBACK, exa_search),
+        ("ceramic", CERAMIC_SEARCH_FALLBACK, ceramic_search),
+    ) if enabled}
+    stage_names.extend(cloud)
 
     searxng_result: dict[str, Any] | None = None
     empty_result: tuple[str, dict[str, Any]] | None = None
@@ -819,18 +743,13 @@ async def _run_search_chain(
                 q, categories=categories, language=language, pageno=pageno,
                 time_range=time_range, safesearch=safesearch, max_results=max_results,
             )
-            attempts.append({"provider": stage, "status": "ok" if searxng_result and searxng_result.get("results")
-                             else "empty" if searxng_result is not None else "error",
-                             "seconds": round(time.monotonic() - stage_started, 3),
-                             "unresponsive_engines": (searxng_result or {}).get("unresponsive_engines", [])})
-            if searxng_result is not None and searxng_result.get("results"):
-                return finish(searxng_result, stage)
-        elif stage in ("bing", "browser", "tinyfish", "jina", "exa", "ceramic"):
+            served = searxng_result
+        else:
             # All fallback stages are page-1 general-web searches — gated.
             if not _fallback_allowed(categories, pageno, q):
                 attempts.append({"provider": stage, "status": "skipped", "reason": "unsupported category, page or bang"})
                 continue
-            if stage in ("tinyfish", "jina", "exa", "ceramic") and (language != "en" or time_range or safesearch):
+            if stage in cloud and (language != "en" or time_range or safesearch):
                 attempts.append({"provider": stage, "status": "skipped", "reason": "unsupported filters"})
                 continue
             if stage == "bing" and time_range:
@@ -846,25 +765,30 @@ async def _run_search_chain(
             elif stage == "browser":
                 served = await _stage_browser(q, max_results=max_results, unresponsive=unresponsive,
                                               language=language, time_range=time_range, safesearch=safesearch)
-            elif stage == "tinyfish":
-                served = await _stage_tinyfish(q, max_results=max_results, unresponsive=unresponsive)
-            elif stage == "jina":
-                served = await _stage_jina(q, max_results=max_results, unresponsive=unresponsive)
-            elif stage == "exa":
-                served = await _stage_exa(q, max_results=max_results, unresponsive=unresponsive)
             else:
-                served = await _stage_ceramic(q, max_results=max_results, unresponsive=unresponsive)
-            attempts.append({
-                "provider": stage,
-                "status": "ok" if served and served.get("results") else "empty" if served is not None else "unavailable",
-                "seconds": round(time.monotonic() - stage_started, 3),
-            })
-            if served is not None:
-                if served.get("results"):
-                    return finish(served, stage)
-                # Healthy but empty: remember it and let the remaining
-                # providers try, so an empty 200 is still possible.
-                empty_result = (stage, served)
+                try:
+                    served = await asyncio.wait_for(cloud[stage](q, max_results=max_results), SEARCH_STAGE_SECONDS)
+                except Exception as exc:
+                    logger.warning("%s search failed: %s", stage, type(exc).__name__)
+                    served = None
+                if served is not None:
+                    # Preserve Jina/Exa page channels for /search_and_scrape.
+                    served.update(fallback=stage, unresponsive_engines=unresponsive)
+
+        if served is None:
+            status = "error" if stage == "searxng" else "unavailable"
+        else:
+            status = "ok" if served.get("results") else "empty"
+        attempt: dict[str, Any] = {"provider": stage, "status": status,
+                                   "seconds": _provider_timing("search", stage, status, stage_started)}
+        if stage == "searxng":
+            attempt["unresponsive_engines"] = (served or {}).get("unresponsive_engines", [])
+        attempts.append(attempt)
+        if served is not None:
+            if served.get("results"):
+                return finish(served, stage)
+            # A healthy empty response is preferable to a misleading 502.
+            empty_result = (stage, served)
 
     if searxng_result is not None:
         return finish(searxng_result, "searxng")
@@ -942,18 +866,21 @@ async def _run_scrape_transports(url: str, *, mode: str, session: str | None) ->
     "jina"; Exa results "transport": "exa" (browser results are unchanged).
     """
     if session is None and HTTP_FASTPATH_ENABLED:
+        started = time.monotonic()
         try:
             content = await http_scrape(url, mode=mode)
-            logger.info("HTTP fast path served %s (mode=%s)", url, mode)
+            _provider_timing("scrape", "http", "ok", started)
             return {**content, "transport": "http"}
-        except HttpFastpathEscalation as exc:
-            logger.info("HTTP fast path escalated for %s: %s", url, exc.reason)
+        except HttpFastpathEscalation:
+            _provider_timing("scrape", "http", "escalated", started)
         except Exception as exc:
-            logger.warning("HTTP fast path failed for %s (%s) — escalating to browser", url, exc)
+            _provider_timing("scrape", "http", type(exc).__name__, started)
+    started = time.monotonic()
     try:
         content = await browser_scrape(url, mode=mode, session=session)
         failure = _scrape_failure(content)
         if failure is None:
+            _provider_timing("scrape", "browser", "ok", started)
             return content
         status = content.get("status")
         if not content.get("waf_challenge") and status not in (401, 403, 408, 429) and not (
@@ -962,52 +889,30 @@ async def _run_scrape_transports(url: str, *, mode: str, session: str | None) ->
             raise HTTPException(status_code=502, detail=failure)
         raise RuntimeError(failure)
     except Exception as exc:
-        if isinstance(exc, HTTPException):
+        _provider_timing("scrape", "browser", type(exc).__name__, started)
+        # Named sessions are browser-only; never forward them to cloud readers.
+        if isinstance(exc, HTTPException) or session is not None:
             raise
-        # First cloud fallback: TinyFish's fetch API is FREE tier (1,000
-        # URLs/day, free on every account) — it renders in TinyFish's cloud,
-        # so it can serve pages whose WAF defeats both our IP and our browser.
-        # Never for named sessions (cookieless third party — login cookies
-        # must not influence, or leak into, cloud-side fetches).
-        if session is None and TINYFISH_SCRAPE_FALLBACK:
-            logger.warning("Browser scrape failed for %s (%s) — TinyFish fetch as first cloud fallback", url, exc)
+        # Free fetch before paid readers. Ceramic is search-only.
+        for provider, enabled, reader in (
+            ("tinyfish", TINYFISH_SCRAPE_FALLBACK, tinyfish_scrape),
+            ("jina", JINA_SCRAPE_FALLBACK, jina_scrape),
+            ("exa", EXA_SCRAPE_FALLBACK, exa_scrape),
+        ):
+            if not enabled:
+                continue
+            started = time.monotonic()
             try:
-                content = await tinyfish_scrape(url, mode=mode)
-                logger.info("TinyFish fetch served %s (mode=%s)", url, mode)
-                if _scrape_failure(content):
-                    raise RuntimeError(_scrape_failure(content))
-                return {**content, "transport": "tinyfish"}
-            except Exception as tinyfish_exc:
-                logger.warning("TinyFish fetch failed for %s: %s", url, tinyfish_exc)
-        # Next cloud fallback: Jina's reader (paid — bills >=10k tokens per
-        # search-side request; the reader is rate-limited) renders the page
-        # in Jina's own cloud, so it can serve pages whose WAF defeats both
-        # our IP and our browser.
-        # Never for named sessions (cookieless third party — login cookies
-        # must not influence, or leak into, cloud-side fetches).
-        if session is None and JINA_SCRAPE_FALLBACK:
-            logger.warning("Browser scrape failed for %s (%s) — Jina reader as last resort", url, exc)
-            try:
-                content = await jina_scrape(url, mode=mode)
-                logger.info("Jina reader served %s (mode=%s)", url, mode)
-                if _scrape_failure(content):
-                    raise RuntimeError(_scrape_failure(content))
-                return {**content, "transport": "jina"}
-            except Exception as jina_exc:
-                logger.warning("Jina reader failed for %s: %s", url, jina_exc)
-        # Even further last resort: the Exa contents API — paid, key-gated,
-        # and only reached after the browser AND the Jina reader both failed.
-        # Same session rule as Jina: never for named sessions.
-        if session is None and EXA_SCRAPE_FALLBACK:
-            logger.warning("Scrape failed for %s (%s) — Exa contents as final resort", url, exc)
-            try:
-                content = await exa_scrape(url, mode=mode)
-                logger.info("Exa contents served %s (mode=%s)", url, mode)
-                if _scrape_failure(content):
-                    raise RuntimeError(_scrape_failure(content))
-                return {**content, "transport": "exa"}
-            except Exception as exa_exc:
-                logger.warning("Exa contents failed for %s: %s", url, exa_exc)
+                content = await reader(url, mode=mode)
+                failure = _scrape_failure(content)
+            except Exception as reader_error:
+                _provider_timing("scrape", provider, type(reader_error).__name__, started)
+                continue
+            if failure:
+                _provider_timing("scrape", provider, "rejected", started)
+                continue
+            _provider_timing("scrape", provider, "ok", started)
+            return {**content, "transport": provider}
         raise
 
 

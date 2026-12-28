@@ -50,11 +50,17 @@ One-time setup the adapter handles for you:
 
 - `container system start` — the runtime's system service (installs the
   default Linux kernel on first use)
-- `[dns] domain = "test"` in `~/.config/container/config.toml` (backed up and
-  written automatically if missing) so containers resolve each other as
-  `<name>.test`; intra-stack URLs like `http://bridge:8000` are DNS-qualified
-  to `http://bridge.test:8000` at start time by the adapter's `qualify_url()`
-  pass over the compose env values
+- The adapter uses the `[dns]` domain in `~/.config/container/config.toml`.
+  If missing, it backs up the existing file and sets `domain = "test"`.
+  Set `APPLE_CONTAINER_DNS_DOMAIN` to choose another default or
+  `APPLE_CONTAINER_SKIP_DNS_SETUP=1` to require a manually configured domain.
+  Adding the domain restarts the container system if containers are running,
+  interrupting other workloads on the host.
+
+With a registered domain (`sudo container system dns create test` for the
+default), the adapter rewrites internal URLs like `http://bridge:8000` to
+`http://bridge.test:8000`. Otherwise it uses live container IPs and recreates
+the stack on each `make up` because those IPs can change.
 
 Known divergences from the podman runtime (same images, env and host ports):
 
@@ -650,6 +656,14 @@ use Google; DDG HTML/Lite are skipped because they cannot reliably enforce
 those filters. Cloud search stages are likewise skipped when filters cannot
 be enforced. Empty dated SearXNG searches never silently drop the date filter.
 Mixed/specialized categories and paginated searches remain SearXNG-only.
+
+At INFO level, Bridge logs timing for completed search and scrape stages,
+for example `operation=scrape provider=tinyfish status=rejected seconds=0.420 req=abc123`.
+Match `req` to the response's `X-Request-ID` header. Failed and rejected
+stages are logged at WARNING level.
+`rejected` means a cloud reader returned an HTTP error or unresolved challenge.
+Search attempts distinguish healthy `empty` results from unavailable providers.
+These timing records omit queries, URLs and exception messages.
 
 SearXNG `/healthz` indicates process liveness, not usable engine results.
 CAPTCHA, suspension, and timeout reasons are shown separately in search
