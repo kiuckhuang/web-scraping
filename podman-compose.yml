@@ -86,7 +86,7 @@ services:
   # ---------------------------------------------------------------------------
   searxng:
     profiles: ["searxng"]
-    image: docker.io/searxng/searxng:${SEARXNG_CHANNEL:-2026.12.19-d32e8c0b9}
+    image: docker.io/searxng/searxng:${SEARXNG_CHANNEL:-2026.12.26-34c191342}
     container_name: ws-searxng
     restart: unless-stopped
     mem_limit: 1g
