@@ -318,12 +318,14 @@ async def _context_timezone() -> str | None:
     try:
         _timezone_id = await asyncio.to_thread(_resolve_timezone_sync)
         logger.info("Proxy egress timezone resolved: %s", _timezone_id)
+        _timezone_resolved = True
     except Exception as exc:
         logger.warning(
             "Could not resolve the proxy egress timezone (%s) — contexts will use the browser default", exc
         )
         _timezone_id = None
-    _timezone_resolved = True
+        # Do not cache failures: an ip-api.com outage must not pin every future
+        # context to the browser default for the rest of the process lifetime.
     return _timezone_id
 
 

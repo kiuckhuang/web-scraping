@@ -421,10 +421,10 @@ def _cache_key(url: str, mode: str, session: str | None, transport: str | None) 
     """Cache key; provider-specific callers add the transport namespace.
 
     Generic /scrape and /search_and_scrape entries deliberately share a key so
-    a page fetched by any transport can be reused. Explicit /jina_scrape and
-    /exa_scrape calls use their own namespace: their contract is that the named
-    provider served the request, so they must not consume browser/fast-path or
-    other-provider entries (and vice versa).
+    a page fetched by any transport can be reused. Explicit /jina_scrape,
+    /exa_scrape and /tinyfish_scrape calls use their own namespace: their
+    contract is that the named provider served the request, so they must not
+    consume browser/fast-path or other-provider entries (and vice versa).
     """
     key: tuple = (url, mode, session or "")
     if transport:
@@ -975,9 +975,21 @@ async def search_and_scrape(req: SearchAndScrapeRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Search error: {exc}")
 
+    def combined_response(scraped: list[dict]) -> dict[str, Any]:
+        return {
+            "query": req.query,
+            "number_of_results": results.get("number_of_results", 0),
+            "results": scraped,
+            "fallback": results.get("fallback"),
+            "provider": results.get("provider"),
+            "fallback_used": results.get("fallback_used", False),
+            "attempts": results.get("attempts", []),
+            "filters_applied": results.get("filters_applied", {}),
+        }
+
     url_results = [r for r in results.get("results", []) if r.get("url")]
     if not url_results:
-        return {"query": req.query, "results": [], "scraped": [], "fallback": results.get("fallback")}
+        return {**combined_response([]), "scraped": []}
 
     # If the Jina or Exa stage served the search, the page texts were already
     # fetched server-side — reuse those reads instead of paying a second
@@ -1034,16 +1046,7 @@ async def search_and_scrape(req: SearchAndScrapeRequest) -> dict[str, Any]:
             scraped.append({**result, "content": None, "scrape_error": f"scrape failed: {outcome}"})
         else:
             scraped.append(outcome)
-    return {
-        "query": req.query,
-        "number_of_results": results.get("number_of_results", 0),
-        "results": scraped,
-        "fallback": results.get("fallback"),
-        "provider": results.get("provider"),
-        "fallback_used": results.get("fallback_used", False),
-        "attempts": results.get("attempts", []),
-        "filters_applied": results.get("filters_applied", {}),
-    }
+    return combined_response(scraped)
 
 
 # ---------------------------------------------------------------------------

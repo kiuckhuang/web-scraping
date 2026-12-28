@@ -225,9 +225,21 @@ def main() -> None:
                         help="back up and simplify existing .env; remove only redundant advanced defaults")
     parser.add_argument("--dry-run", action="store_true",
                         help="report changes without writing files or printing secret values")
+    parser.add_argument("--get", metavar="KEY",
+                        help="print one cleaned value from .env without creating or modifying it")
     args = parser.parse_args()
+    if args.get and (args.ensure or args.compact or args.dry_run):
+        parser.error("--get cannot be combined with --ensure, --compact or --dry-run")
     if args.ensure and (args.compact or args.dry_run):
         parser.error("--ensure cannot be combined with --compact or --dry-run")
+    if args.get:
+        if not ENV_FILE.exists():
+            raise SystemExit(f"{ENV_FILE} does not exist — run 'make init' first")
+        values = parse_env_file(ENV_FILE)
+        if args.get not in values:
+            raise SystemExit(f"{args.get} is not set in {ENV_FILE}")
+        print(values[args.get])
+        return
 
     if ENV_FILE.exists():
         if args.ensure:

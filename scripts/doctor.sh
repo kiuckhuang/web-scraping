@@ -11,10 +11,10 @@ FAIL=0
 ok() { printf '  OK    %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-# Read a value from .env, stripping inline comments (same dotenv-style rule
-# as scripts/init.py, so "PORT=8000 # comment" cannot corrupt the value).
+# Read a cleaned value from .env using the same dotenv parser as Compose
+# (handles quotes, inline comments and whitespace identically).
 env_value() {
-    sed -n "s/^$1=//p" .env 2>/dev/null | head -1 | sed 's/[[:space:]]#.*$//'
+    python3 scripts/init.py --get "$1" 2>/dev/null || true
 }
 
 echo "=== Environment ==="

@@ -185,6 +185,26 @@ def test_is_public_url(monkeypatch):
     assert _is_public_url("http://192.168.1.1/") is False
 
 
+def test_search_and_scrape_empty_results_keep_chain_metadata(monkeypatch):
+    import bridge.main as main_mod
+
+    async def fake_search(*args, **kwargs):
+        return {
+            "query": "q",
+            "results": [],
+            "provider": "browser",
+            "attempts": [{"provider": "browser", "status": "empty"}],
+            "filters_applied": {"language": "en"},
+        }
+
+    monkeypatch.setattr(main_mod, "_search_with_fallbacks", fake_search)
+    out = asyncio.run(main_mod.search_and_scrape(SearchAndScrapeRequest(query="q")))
+    assert out["results"] == [] and out["scraped"] == []
+    assert out["provider"] == "browser"
+    assert out["attempts"] == [{"provider": "browser", "status": "empty"}]
+    assert out["filters_applied"]["language"] == "en"
+
+
 def test_search_and_scrape_skips_private_urls(monkeypatch):
     """A search result pointing at a private address must not reach the browser."""
     import bridge.main as main_mod

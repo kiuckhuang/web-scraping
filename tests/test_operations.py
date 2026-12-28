@@ -119,6 +119,13 @@ def test_compose_has_no_nested_interpolation():
     assert match is None, f"nested compose interpolation at/near: {match.group(0)!r}"
 
 
+def test_shell_targets_use_dotenv_parser_for_env_values():
+    """Makefile and doctor.sh must read .env through init.py --get, not bare
+    sed: init.py quotes values with whitespace or '#', which sed misreads."""
+    assert "scripts/init.py --get PORT_BRIDGE" in (ROOT / "Makefile").read_text()
+    assert 'scripts/init.py --get "$1"' in (ROOT / "scripts/doctor.sh").read_text()
+
+
 def test_compose_profile_selected_by_enable_flag(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     compose = load("compose_wrapper", "scripts/compose.py")

@@ -398,7 +398,7 @@ if TINYFISH_ENABLED:
         ),
         Tool(
             name="tinyfish_scrape",
-            description="Fetch a URL's extracted content via the TinyFish Fetch API — free-tier cloud-fetched content (12,000→1,000 URLs/day) when the stealth browser cannot serve a page; consulted before the paid Jina/Exa readers. Requires TINYFISH_API_KEY.",
+            description="Fetch a URL's extracted content via the TinyFish Fetch API — free-tier cloud-fetched content (1,000 URLs/day) when the stealth browser cannot serve a page; consulted before the paid Jina/Exa readers. Requires TINYFISH_API_KEY.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1137,26 +1137,42 @@ async def handle_mcp(scope, receive, send, body: bytes = b""):
             await session.transport.handle_request(scope, receive, send)
         finally:
             session.busy -= 1
-        if method == "DELETE":
-            # The client ended the session (MCP spec: DELETE terminates it and
-            # the transport 404s further requests) — free its task + context
-            # now instead of waiting for the idle sweep.
-            _sessions.pop(session_id, None)
-            logger.info("MCP session terminated by client: %s", session_id)
-            await _close_session(session)
+            if method == "DELETE":
+                # The client ended the session (MCP spec: DELETE terminates it
+                # and the transport 404s further requests) — free its task and
+                # context now instead of waiting for the idle sweep, even if
+                # the transport raised while handling the request.
+                _sessions.pop(session_id, None)
+                logger.info("MCP session terminated by client: %s", session_id)
+                await _close_session(session)
 
 
 async def handle_health(scope, receive, send):
-    """Health check — returns bridge status and tool count."""
+    """Health check — returns bridge status and tool count.
+
+    A "degraded" bridge (optional SearXNG transport down while the browser is
+    up) is still usable for MCP: the bridge healthcheck deliberately gates on
+    the browser transport, so a failed optional provider must not make MCP
+    unhealthy. A bridge responding 200 but with the browser down is reported
+    as 503.
+    """
     try:
         resp = await _client.get(f"{BRIDGE_URL}/health", timeout=5.0)
         if resp.status_code == 200:
-            bridge_status = "up" if resp.json().get("status") == "ok" else "degraded"
+            data = resp.json()
+            services = data.get("services") if isinstance(data.get("services"), dict) else {}
+            browser = services.get("browser")
+            if data.get("status") == "ok":
+                bridge_status = "up"
+            elif browser == "down":
+                bridge_status = "down"
+            else:
+                bridge_status = "degraded"
         else:
             bridge_status = f"down ({resp.status_code})"
     except Exception:
         bridge_status = "unreachable"
-    status = 200 if bridge_status == "up" else 503
+    status = 200 if bridge_status in ("up", "degraded") else 503
     await _send_json(scope, send, status, {"status": "ok" if status == 200 else "degraded", "bridge": bridge_status, "tools": len(TOOLS)})
 
 
@@ -1220,10 +1236,6 @@ def _cors_headers(scope) -> list[tuple[bytes, bytes]]:
         # allowed response can be cached and reused for a disallowed one.
         headers.append((b"vary", b"Origin"))
     return headers
-
-
-def _is_cors_preflight(scope) -> bool:
-    return scope.get("method") == "OPTIONS"
 
 
 async def _send_cors_preflight(scope, send):

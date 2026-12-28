@@ -516,6 +516,52 @@ def test_delete_session_frees_state(monkeypatch):
     asyncio.run(go())
 
 
+def test_delete_session_frees_state_even_when_transport_raises(monkeypatch):
+    """DELETE must clean up the session even if handle_request fails."""
+
+    async def go():
+        monkeypatch.setattr(server_mod, "_ensure_cleanup", lambda: None)
+        monkeypatch.setattr(server_mod, "MCP_API_KEY", "")
+        server_mod._sessions.clear()
+        try:
+            task = asyncio.create_task(asyncio.sleep(60))
+            await asyncio.sleep(0)  # let the task start so cancellation takes effect
+
+            class _FailingTransport(_FakeTransport):
+                async def handle_request(self, scope, receive, send):
+                    raise RuntimeError("transport broke")
+
+            transport = _FailingTransport()
+            server_mod._sessions["sess-del"] = server_mod.Session(
+                transport=transport, task=task, last_seen=time.monotonic()
+            )
+            scope = {
+                "type": "http",
+                "method": "DELETE",
+                "path": "/mcp",
+                "headers": [(b"mcp-session-id", b"sess-del")],
+                "client": ("127.0.0.1", 5),
+            }
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message):
+                pass
+
+            try:
+                await server_mod.handle_mcp(scope, receive, send)
+            except RuntimeError:
+                pass
+            assert "sess-del" not in server_mod._sessions
+            assert transport.terminated is True
+            assert task.cancelled()
+        finally:
+            server_mod._sessions.clear()
+
+    asyncio.run(go())
+
+
 # ---------------------------------------------------------------------------
 #  Hardening — rate limit headers, malformed headers, CORS Vary
 # ---------------------------------------------------------------------------
@@ -1171,9 +1217,19 @@ def test_health_reports_up_and_tool_count(monkeypatch):
     assert body["tools"] == len(server_mod.TOOLS)
 
 
-def test_health_reports_degraded_bridge(monkeypatch):
-    status, body = _run_health(monkeypatch, payload={"status": "degraded"})
-    assert status == 503 and body["bridge"] == "degraded"
+def test_health_reports_degraded_optional_provider_as_up(monkeypatch):
+    """A degraded SearXNG with the browser up must not make MCP unhealthy."""
+    status, body = _run_health(monkeypatch, payload={
+        "status": "degraded", "services": {"searxng": "down", "browser": "up"},
+    })
+    assert status == 200 and body["status"] == "ok" and body["bridge"] == "degraded"
+
+
+def test_health_reports_browser_down_as_unhealthy(monkeypatch):
+    status, body = _run_health(monkeypatch, payload={
+        "status": "degraded", "services": {"searxng": "up", "browser": "down"},
+    })
+    assert status == 503 and body["status"] == "degraded" and body["bridge"] == "down"
 
 
 def test_health_reports_unreachable_bridge(monkeypatch):

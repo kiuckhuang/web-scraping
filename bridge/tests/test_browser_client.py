@@ -296,6 +296,27 @@ def test_context_timezone_derived_from_proxy(session_playwright, monkeypatch):
     assert session_playwright["contexts"] == 2
 
 
+def test_context_timezone_retries_after_lookup_failure(session_playwright, monkeypatch):
+    """A transient ip-api.com failure must not cache the browser default
+    timezone for the rest of the process lifetime."""
+    monkeypatch.setattr(bc, "CAMOUFOX_PROXY_SERVER", "http://10.8.8.1:8088")
+    monkeypatch.setattr(bc, "CAMOUFOX_TIMEZONE", "")
+    monkeypatch.setattr(bc, "_timezone_id", None)
+    monkeypatch.setattr(bc, "_timezone_resolved", False)
+    calls = {"n": 0}
+
+    def flaky_resolve():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("lookup failed")
+        return "Asia/Hong_Kong"
+
+    monkeypatch.setattr(bc, "_resolve_timezone_sync", flaky_resolve)
+    assert asyncio.run(bc._context_timezone()) is None
+    assert asyncio.run(bc._context_timezone()) == "Asia/Hong_Kong"
+    assert calls["n"] == 2
+
+
 def test_context_timezone_override_wins(session_playwright, monkeypatch):
     monkeypatch.setattr(bc, "CAMOUFOX_PROXY_SERVER", "http://10.8.8.1:8088")
     monkeypatch.setattr(bc, "CAMOUFOX_TIMEZONE", "Asia/Tokyo")

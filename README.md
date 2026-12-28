@@ -932,6 +932,7 @@ web-scraping/
 ├── searxng-entrypoint.sh       # renders settings, then runs upstream entrypoint
 ├── camoufox/
 │   ├── Dockerfile              # Python 3.12 + camoucat 0.5.12 + browser build (pinned)
+│   ├── install_browser.py      # installs and verifies the pinned browser build
 │   └── launcher.py             # launches the Playwright websocket server
 ├── bridge/
 │   ├── Dockerfile              # Python 3.12 + FastAPI + Playwright
@@ -1012,7 +1013,7 @@ podman compose build camoufox && podman compose up -d camoufox
 
 ## How It Works
 
-1. **Search**: The bridge queries the configured provider chain. By default it scrapes real browser SERPs (Google → DuckDuckGo → DuckDuckGo Lite); when `SEARXNG_ENABLED=true`, SearXNG's `/search?format=json` merge is used as the primary or fallback transport. Opt-in TinyFish/Jina/Exa/Ceramic stages run only after the self-hosted transports return nothing (TinyFish is free tier, so it stages before the paid providers).
+1. **Search**: The bridge queries the configured provider chain. By default (`SEARCH_PRIMARY=browser`) it scrapes real browser SERPs (Google → DuckDuckGo → DuckDuckGo Lite) first; with `SEARCH_PRIMARY=searxng` (and `SEARXNG_ENABLED=true`), SearXNG's `/search?format=json` merge runs first instead. Opt-in TinyFish/Jina/Exa/Ceramic stages run only after the self-hosted transports return nothing (TinyFish is free tier, so it stages before the paid providers).
 
 2. **Scrape**: The bridge connects to [Camoufox](https://github.com/daijro/camoufox) over Playwright's websocket protocol (`ws://camoufox:9222/browser`). Camoufox is a patched [Firefox](https://www.mozilla.org/firefox/) fork that corrects the browser fingerprint at the C++ level (fonts, WebRTC, screen, navigator properties — not via detectable JS injection), so bot detectors ([Cloudflare](https://www.cloudflare.com/), [DataDome](https://datadome.co/), [PerimeterX](https://www.perimeterx.com/), [Akamai](https://www.akamai.com/)) read it as a normal Firefox install. The [Playwright](https://playwright.dev/) client drives the browser to fetch/extract pages.
 
@@ -1068,9 +1069,9 @@ Check the container is healthy: `podman ps` (ws-camoufox should be `healthy`) an
 Change the host port mappings in `podman-compose.yml`:
 ```yaml
 ports:
-  - "9088:8080"   # SearXNG
-  - "9224:9222"   # Camoufox
-  - "9000:8000"   # Bridge
+  - "127.0.0.1:9088:8080"   # SearXNG
+  - "127.0.0.1:9223:9222"   # Camoufox (only if you manually enable its `ports:` entry)
+  - "127.0.0.1:9000:8000"   # Bridge
 ```
 
 ## License

@@ -164,6 +164,28 @@ def test_format_value_round_trips_through_parse(init, tmp_path):
     assert "EMPTY=\n" in env.read_text()
 
 
+def test_get_prints_cleaned_value_without_modifying_env(init, monkeypatch, capsys):
+    init.ENV_FILE.write_text(
+        'PORT_BRIDGE="8000" # inline comment\n'
+        "MCP_API_KEY='raw # secret'\n"
+        "EMPTY=\n"
+    )
+    before = init.ENV_FILE.read_bytes()
+    run(init, monkeypatch, "--get", "PORT_BRIDGE")
+    assert capsys.readouterr().out.strip() == "8000"
+    run(init, monkeypatch, "--get", "MCP_API_KEY")
+    assert capsys.readouterr().out.strip() == "raw # secret"
+    assert init.ENV_FILE.read_bytes() == before
+
+
+def test_get_missing_key_or_file_fails_cleanly(init, monkeypatch):
+    with pytest.raises(SystemExit):
+        run(init, monkeypatch, "--get", "PORT_BRIDGE")
+    init.ENV_FILE.write_text("PORT_BRIDGE=8000\n")
+    with pytest.raises(SystemExit):
+        run(init, monkeypatch, "--get", "NO_SUCH_KEY")
+
+
 def test_render_of_example_template_is_stable(init):
     """Rendering the shipped .env.example with its own values (secrets aside)
     must not churn: inline-comment/whitespace cleaning made this exact."""
