@@ -1212,7 +1212,7 @@ def _run_health(monkeypatch, payload=None, status=200, raise_exc=None):
 
 
 def test_health_reports_up_and_tool_count(monkeypatch):
-    status, body = _run_health(monkeypatch, payload={"status": "ok"})
+    status, body = _run_health(monkeypatch, payload={"status": "ok", "services": {"browser": "up"}})
     assert status == 200 and body["status"] == "ok" and body["bridge"] == "up"
     assert body["tools"] == len(server_mod.TOOLS)
 
@@ -1225,10 +1225,15 @@ def test_health_reports_degraded_optional_provider_as_up(monkeypatch):
     assert status == 200 and body["status"] == "ok" and body["bridge"] == "degraded"
 
 
-def test_health_reports_browser_down_as_unhealthy(monkeypatch):
-    status, body = _run_health(monkeypatch, payload={
-        "status": "degraded", "services": {"searxng": "up", "browser": "down"},
-    })
+@pytest.mark.parametrize("payload", [
+    {"status": "degraded", "services": {"searxng": "up", "browser": "down"}},
+    {"status": "ok", "services": {"browser": "down"}},
+    {"status": "ok"},
+    {"services": {"browser": "up"}},
+    {},
+])
+def test_health_requires_a_ready_browser_and_valid_status(monkeypatch, payload):
+    status, body = _run_health(monkeypatch, payload=payload)
     assert status == 503 and body["status"] == "degraded" and body["bridge"] == "down"
 
 

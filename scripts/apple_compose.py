@@ -606,18 +606,22 @@ def run_argv(binary: str, svc: Service, env: dict[str, str], env_file: str | Non
 
 def container_state(binary: str) -> dict[str, tuple[str, str]]:
     """Map container id -> (state, ipv4 address) over all containers."""
-    result = run(binary, "ls", "--all", "--format", "json", check=False, capture=True)
-    if result.returncode != 0 or not (result.stdout or "").strip():
-        return {}
+    result = run(binary, "ls", "--all", "--format", "json", capture=True)
+    try:
+        containers = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise SystemExit("Could not read container inventory: invalid JSON") from exc
+    if not isinstance(containers, list):
+        raise SystemExit("Could not read container inventory: expected a JSON array")
     states: dict[str, tuple[str, str]] = {}
-    for item in json.loads(result.stdout):
+    for item in containers:
         name = (item.get("configuration") or {}).get("id") or item.get("id") or ""
         status = item.get("status") or {}
         state = status.get("state") or item.get("state") or ""
         ip = ""
         networks = status.get("networks") or []
         if networks:
-            ip = str(networks[0].get("ipv4Address", "")).split("/")[0]
+            ip = (networks[0].get("ipv4Address") or "").split("/")[0]
         if name:
             states[name] = (state, ip)
     return states
@@ -710,10 +714,15 @@ def wait_healthy(binary: str, svc: Service) -> bool:
 def cmd_up(args: argparse.Namespace) -> int:
     binary = find_binary()
     ensure_service_started(binary)
-    domain = ensure_dns_domain(binary)
-    services, _ = parse_compose(domain=domain)
+    services, _ = parse_compose()
     values = env_values()
     values["_service_names"] = set(services)
+    selected = enabled_services(services, values)
+    # Preflight every image before touching running containers. The volume
+    # helpers also need these images on a clean install.
+    for svc in selected:
+        ensure_image(binary, svc, values)
+    domain = ensure_dns_domain(binary)
 
     # Addressing mode: DNS names when the host resolver knows the domain
     # (one-time `sudo container system dns create <domain>`), container IPs
@@ -728,7 +737,6 @@ def cmd_up(args: argparse.Namespace) -> int:
             f"note: host resolver has no \"{domain}\" domain — using container IPs.\n"
             f"      For name-based addressing run once: sudo {binary} system dns create {domain}"
         )
-    selected = enabled_services(services, values)
     # Baked env holds container IPs in fallback mode; IPs change on every
     # system restart, so `up` recreates the containers for consistent
     # addressing. DNS mode keeps names stable, but an .env/image change
@@ -738,32 +746,37 @@ def cmd_up(args: argparse.Namespace) -> int:
     previous = _read_state()
     # Without a recorded successful up, existing containers may have stale
     # settings (e.g. after an interrupted first deployment).
-    recreate_all = not dns_mode or previous != fingerprint
+    recreate_all = args.force or not dns_mode or previous != fingerprint
     states = container_state(binary)
+    # If replacement B fails partway through, reverting to configuration A
+    # must not make B's containers look like the last successful A deployment.
+    if recreate_all:
+        STATE_FILE.unlink(missing_ok=True)
     if not searxng_enabled(values):
         for name in ("ws-searxng", "ws-valkey"):
             state, _ = states.get(name, ("", ""))
             if state == "running":
                 print(f"SEARXNG_ENABLED=false — stopping {name}")
-                run(binary, "stop", name, "-t", "10", check=False)
+                run(binary, "stop", name, "-t", "10")
                 states[name] = ("stopped", "")
 
     # IP mode recreates every container, and Apple volumes are single-attach:
     # delete the old containers BEFORE normalizing volume metadata, otherwise
     # the normalization helper cannot mount a volume that a running VM holds.
-    if recreate_all or args.force:
-        for svc in selected:
+    if recreate_all:
+        for svc in reversed(selected):
             if svc.container_name in states:
                 print(f"recreating {svc.container_name} (--force)" if args.force
                       else f"recreating {svc.container_name} (stale spec or fresh addressing)")
-                run(binary, "delete", "--force", svc.container_name, check=False)
+                run(binary, "delete", "--force", svc.container_name)
                 states.pop(svc.container_name, None)
 
-    ensure_volumes(binary, referenced_volumes(selected))
+    # Running VMs already hold their single-attach volumes.
+    starting = [svc for svc in selected if states.get(svc.container_name, ("", ""))[0] != "running"]
+    ensure_volumes(binary, referenced_volumes(starting))
 
     for svc in selected:
         state, _ = states.get(svc.container_name, ("", ""))
-        ensure_image(binary, svc, values)
         if state == "running":
             print(f"{svc.container_name} already running")
         elif state and dns_mode:
@@ -777,15 +790,17 @@ def cmd_up(args: argparse.Namespace) -> int:
                 run(*run_argv(binary, svc, env, env_file=env_file))
             finally:
                 os.unlink(env_file)
-        # Dependents started later resolve this service by its live address
-        # (IP mode only; DNS mode keeps the stable <name>.<domain> names).
-        if not dns_mode:
-            _, ip = container_state(binary).get(svc.container_name, ("", ""))
-            values["_addresses"][svc.name] = ip or f"{svc.name}.{domain}"
         if not wait_healthy(binary, svc):
             print(f"warning: {svc.container_name} healthcheck did not pass; recent logs:")
             run(binary, "logs", "-n", "30", svc.container_name, check=False)
             return 1
+        # Read the address after readiness. In IP mode an unregistered DNS
+        # name is not a usable substitute in a dependent's frozen environment.
+        if not dns_mode:
+            _, ip = container_state(binary).get(svc.container_name, ("", ""))
+            if not ip:
+                raise SystemExit(f"No IPv4 address available for {svc.container_name} after startup")
+            values["_addresses"][svc.name] = ip
 
     print(f"\nstack is up (addressing: {mode}):")
     for svc in selected:
@@ -918,11 +933,9 @@ def volume_init_argv(binary: str, name: str, image: str) -> list[str]:
 
 
 def _normalize_volume(binary: str, name: str, image: str) -> None:
-    # Expected to fail while another container still attaches the volume
-    # (Apple volumes are single-attach); cmd_up deletes old containers first.
     if not image:
         return
-    run(*volume_init_argv(binary, name, image), check=False, capture=True)
+    run(*volume_init_argv(binary, name, image), capture=True)
 
 
 def cmd_down(args: argparse.Namespace) -> int:
@@ -938,14 +951,17 @@ def cmd_down(args: argparse.Namespace) -> int:
         run(binary, "stop", svc.container_name, "-t", "10", check=False)
         if run(binary, "delete", svc.container_name, check=False).returncode != 0:
             failed |= run(binary, "delete", "--force", svc.container_name, check=False).returncode != 0
+    if failed:
+        print("stack shutdown incomplete; named volumes kept", file=sys.stderr)
+        return 1
     if args.volumes:
         for name in volumes:
             if volume_exists(binary, name):
                 print(f"deleting volume {name}")
-                run(binary, "volume", "delete", name, check=False)
+                run(binary, "volume", "delete", name)
     tail = "named volumes kept (pass --volumes to drop them)" if not args.volumes else "volumes deleted"
     print(f"stack is down ({tail})")
-    return 1 if failed else 0
+    return 0
 
 
 def cmd_build(args: argparse.Namespace) -> int:

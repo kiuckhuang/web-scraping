@@ -59,7 +59,7 @@ help:
 	@echo "  test-scrape — Scrape smoke test through the bridge (example.com)"
 	@echo "  test-search — Live SearXNG/bridge diagnostic (QUERY='your query' optional)"
 	@echo "  doctor    — Diagnose common setup problems"
-	@echo "  rebuild   — Stop, clean caches, rebuild and start"
+	@echo "  rebuild   — Clean caches, rebuild images, then restart"
 	@echo "  update    — Pull latest images, rebuild custom images, restart"
 	@echo "  clean     — Stop, remove volumes, prune unused images"
 	@echo ""
@@ -101,7 +101,7 @@ test: test-unit
 	MCP_PORT=$${MCP_PORT:-9100}; \
 	ready=0; \
 	for attempt in 1 2 3 4 5 6 7 8 9 10; do \
-		if curl -sf "http://localhost:$$BRIDGE_PORT/health" >/dev/null 2>&1 && curl -sf "http://localhost:$$MCP_PORT/health" >/dev/null 2>&1; then ready=1; break; fi; \
+		if curl --max-time 6 -sf "http://localhost:$$BRIDGE_PORT/health" >/dev/null 2>&1 && curl --max-time 6 -sf "http://localhost:$$MCP_PORT/health" >/dev/null 2>&1; then ready=1; break; fi; \
 		sleep 2; \
 	done; \
 	if [ $$ready -ne 1 ]; then echo "Services did not become ready"; exit 1; fi; \
@@ -110,7 +110,7 @@ test: test-unit
 	echo "  bridge at localhost:$$BRIDGE_PORT, mcp at localhost:$$MCP_PORT"; \
 	echo ""; \
 	echo "[1/4] Bridge health (localhost:$$BRIDGE_PORT) ..."; \
-	if curl -sf "http://localhost:$$BRIDGE_PORT/health" | python3 -m json.tool; then \
+	if curl --max-time 6 -sf "http://localhost:$$BRIDGE_PORT/health" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(json.dumps(data,indent=2)); sys.exit(data.get("services", {}).get("browser") != "up")'; then \
 		PASS=$$((PASS+1)); echo "  PASS"; \
 	else \
 		FAIL=$$((FAIL+1)); echo "  FAIL"; \
@@ -124,25 +124,17 @@ test: test-unit
 	fi; \
 	echo ""; \
 	echo "[3/4] MCP health (localhost:$$MCP_PORT) ..."; \
-	if curl -sf "http://localhost:$$MCP_PORT/health" | python3 -m json.tool; then \
+	if curl --max-time 6 -sf "http://localhost:$$MCP_PORT/health" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(json.dumps(data,indent=2)); sys.exit(data.get("status") != "ok")'; then \
 		PASS=$$((PASS+1)); echo "  PASS"; \
 	else \
 		FAIL=$$((FAIL+1)); echo "  FAIL (check MCP server code)"; \
 	fi; \
 	echo ""; \
 	echo "[4/4] MCP tools list ..."; \
-	MCP_SID=$$(curl -sf -D- -X POST "http://localhost:$$MCP_PORT/mcp" \
-		-H "Content-Type: application/json" \
-		-d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-06","capabilities":{},"clientInfo":{"name":"test","version":"0.1"}}}' 2>/dev/null \
-		| grep -i '^mcp-session-id' | head -1 | tr -d '\r' | awk '{print $$2}'); \
-	if [ -n "$$MCP_SID" ]; then \
-		curl -sf -X POST "http://localhost:$$MCP_PORT/mcp" \
-			-H "Content-Type: application/json" \
-			-H "Mcp-Session-Id: $$MCP_SID" \
-			-d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-			| python3 -m json.tool && PASS=$$((PASS+1)) && echo "  PASS" || { FAIL=$$((FAIL+1)); echo "  FAIL"; }; \
+	if python3 scripts/mcp_smoke.py "$$MCP_PORT"; then \
+		PASS=$$((PASS+1)); echo "  PASS"; \
 	else \
-		FAIL=$$((FAIL+1)); echo "  FAIL (could not initialize MCP session)"; \
+		FAIL=$$((FAIL+1)); echo "  FAIL (MCP tools check)"; \
 	fi; \
 	echo ""; \
 	echo "=== Results: $$PASS passed, $$FAIL failed ==="; \
@@ -192,16 +184,20 @@ test-search:
 	@python3 scripts/search_diagnostic.py
 
 
-rebuild: ensure-env down
+# Keep the current stack running until the build succeeds. Separate recipe
+# lines preserve ordering even when the caller enables parallel make.
+rebuild: ensure-env
 	rm -rf bridge/__pycache__ mcp/__pycache__ scripts/__pycache__
-	$(MAKE) build up
+	$(COMPOSE) build
+	$(COMPOSE) down
+	$(COMPOSE) up -d
 
-update: ensure-env down
+update: ensure-env
 	$(COMPOSE) pull
 	$(PULL_IMAGE) docker.io/library/python:3.12.16-slim
-	$(MAKE) build up
+	$(MAKE) rebuild
 
-clean: down
+clean:
 	$(COMPOSE) down -v
 	$(PRUNE)
 	rm -rf .venv

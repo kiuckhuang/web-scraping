@@ -1162,12 +1162,14 @@ async def handle_health(scope, receive, send):
             data = resp.json()
             services = data.get("services") if isinstance(data.get("services"), dict) else {}
             browser = services.get("browser")
-            if data.get("status") == "ok":
-                bridge_status = "up"
-            elif browser == "down":
+            if browser != "up":
                 bridge_status = "down"
-            else:
+            elif data.get("status") == "ok":
+                bridge_status = "up"
+            elif data.get("status") == "degraded":
                 bridge_status = "degraded"
+            else:
+                bridge_status = "down"
         else:
             bridge_status = f"down ({resp.status_code})"
     except Exception:

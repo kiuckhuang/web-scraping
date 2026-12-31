@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 import yaml
@@ -21,6 +23,28 @@ def load(name: str, path: str):
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("reply, failure", [
+    ({"error": {"code": -32603}}, "JSON-RPC"),
+    ({"result": {"tools": [{"name": "search_web"}]}}, "missing"),
+    ({"result": {"tools": None}}, "malformed"),
+])
+def test_mcp_smoke_rejects_invalid_discovery_and_closes_session(monkeypatch, reply, failure):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    smoke = load("mcp_smoke", "scripts/mcp_smoke.py")
+    conn = MagicMock()
+    monkeypatch.setattr(smoke, "HTTPConnection", lambda *args, **kwargs: conn)
+    init = MagicMock(status=200)
+    init.getheader.return_value = "test-session"
+    init.read.return_value = b'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}'
+    listing = MagicMock(status=200)
+    listing.read.return_value = json.dumps({"jsonrpc": "2.0", "id": 2, **reply}).encode()
+    conn.getresponse.side_effect = [init, MagicMock(status=202), listing, MagicMock(status=200)]
+    with pytest.raises(RuntimeError, match=failure):
+        smoke.check_tools(9100, "test-key")
+    assert conn.request.call_args.args == ("DELETE", "/mcp")
+    assert conn.request.call_args.kwargs["headers"]["Mcp-Session-Id"] == "test-session"
 
 
 def test_render_settings_produces_yaml_and_proxy_override(monkeypatch, tmp_path):

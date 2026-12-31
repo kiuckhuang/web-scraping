@@ -363,28 +363,38 @@ def test_stack_fingerprint_tracks_env_changes(adapter, monkeypatch):
     assert before != after
 
 
-@pytest.mark.parametrize("change", [None, "missing", "memory", "shm", "capability", "ip"])
-def test_up_reuses_only_matching_dns_containers(adapter, monkeypatch, tmp_path, change):
+@pytest.fixture()
+def deployment(adapter, monkeypatch, tmp_path):
     service = svc(adapter, "bridge", image="bridge:test", mem_limit="1g")
+    services = {"bridge": service}
     calls = []
     monkeypatch.setattr(adapter, "ROOT", tmp_path)
     monkeypatch.setattr(adapter, "STATE_FILE", tmp_path / "state")
     monkeypatch.setattr(adapter, "find_binary", lambda: "container")
     monkeypatch.setattr(adapter, "ensure_dns_domain", lambda binary: "test")
-    monkeypatch.setattr(adapter, "registered_dns_domains", lambda binary: set() if change == "ip" else {"test"})
-    monkeypatch.setattr(adapter, "parse_compose", lambda domain: ({"bridge": service}, []))
+    monkeypatch.setattr(adapter, "registered_dns_domains", lambda binary: {"test"})
+    monkeypatch.setattr(adapter, "parse_compose", lambda: (services, ["test-data"]))
     monkeypatch.setattr(adapter, "env_values", lambda: {})
     monkeypatch.setattr(adapter, "container_state", lambda binary: {"ws-bridge": ("running", "192.0.2.1")})
     monkeypatch.setattr(adapter, "_warn_if_publishing_blocked", lambda *args: None)
 
-    def run(binary, *args, **kwargs):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 0)
+    def run(argv, **kwargs):
+        calls.append(argv[1:])
+        return subprocess.CompletedProcess(argv, 0)
 
-    monkeypatch.setattr(adapter, "run", run)
+    monkeypatch.setattr(adapter.subprocess, "run", run)
+    return services, calls
+
+
+@pytest.mark.parametrize("change", [None, "missing", "memory", "shm", "capability", "ip"])
+def test_up_reuses_only_matching_dns_containers(adapter, monkeypatch, deployment, change):
+    services, calls = deployment
+    service = services["bridge"]
     if change != "missing":
         adapter._write_state(adapter.stack_fingerprint([service], {}))
-    if change == "memory":
+    if change == "ip":
+        monkeypatch.setattr(adapter, "registered_dns_domains", lambda binary: set())
+    elif change == "memory":
         service.mem_limit = "2g"
     elif change == "shm":
         service.shm_size = "512m"
@@ -395,6 +405,71 @@ def test_up_reuses_only_matching_dns_containers(adapter, monkeypatch, tmp_path, 
     lifecycle = [args[0] for args in calls if args[0] in ("delete", "run", "start")]
     assert lifecycle == ([] if change is None else ["delete", "run"])
     assert adapter._read_state() == adapter.stack_fingerprint([service], {})
+
+
+def test_image_failure_preserves_running_stack_and_state(adapter, monkeypatch, deployment):
+    services, calls = deployment
+    services["mcp"] = svc(adapter, "mcp", image="missing", depends_on=["bridge"])
+    adapter._write_state("previous")
+
+    def unavailable(binary, service, values):
+        if service.name == "mcp":
+            raise SystemExit("pull failed")
+
+    monkeypatch.setattr(adapter, "ensure_image", unavailable)
+    with pytest.raises(SystemExit, match="pull failed"):
+        adapter.cmd_up(SimpleNamespace(force=False))
+    assert not any(args[0] in ("stop", "delete", "run") for args in calls)
+    assert adapter._read_state() == "previous"
+
+
+def test_rollback_after_failed_replacement_recreates_containers(adapter, monkeypatch, deployment):
+    services, calls = deployment
+    service = services["bridge"]
+    original = adapter.stack_fingerprint([service], {})
+    adapter._write_state(original)
+    service.mem_limit = "2g"
+    monkeypatch.setattr(adapter, "wait_healthy", lambda binary, service: service.mem_limit == "1g")
+    assert adapter.cmd_up(SimpleNamespace(force=False)) == 1
+    assert adapter._read_state() is None
+    service.mem_limit = "1g"
+    calls.clear()
+    assert adapter.cmd_up(SimpleNamespace(force=False)) == 0
+    assert [a[0] for a in calls if a[0] in ("delete", "run")] == ["delete", "run"]
+    assert adapter._read_state() == original
+
+
+def test_running_volume_is_not_mounted_by_helper(adapter, deployment):
+    services, calls = deployment
+    service = services["bridge"]
+    service.volumes = ["test-data:/data"]
+    adapter._write_state(adapter.stack_fingerprint([service], {}))
+    assert adapter.cmd_up(SimpleNamespace(force=False)) == 0
+    assert not any(args[0] == "run" for args in calls)
+
+
+def test_missing_ip_stops_before_dependent_start(adapter, monkeypatch, deployment):
+    services, calls = deployment
+    services["mcp"] = svc(adapter, "mcp", image="mcp:test", depends_on=["bridge"])
+    monkeypatch.setattr(adapter, "registered_dns_domains", lambda binary: set())
+    monkeypatch.setattr(adapter, "container_state", lambda binary: {})
+    with pytest.raises(SystemExit, match="No IPv4 address.*ws-bridge"):
+        adapter.cmd_up(SimpleNamespace(force=False))
+    assert [a[a.index("--name") + 1] for a in calls if a[0] == "run"] == ["ws-bridge"]
+    assert adapter._read_state() is None
+
+
+def test_failed_teardown_keeps_volumes(adapter, monkeypatch, deployment):
+    _, calls = deployment
+
+    def run(argv, **kwargs):
+        calls.append(argv[1:])
+        return subprocess.CompletedProcess(argv, int(argv[1] == "delete"))
+
+    monkeypatch.setattr(adapter.subprocess, "run", run)
+    assert adapter.cmd_down(SimpleNamespace(volumes=True)) == 1
+    assert ["delete", "--force", "ws-bridge"] in calls
+    assert not any(a[0] == "volume" for a in calls)
 
 
 def test_write_private_env_file_is_private(adapter):

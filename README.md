@@ -20,7 +20,13 @@ A self-hosted, Podman-based search-and-scrape stack that combines:
 make init && make up && make test
 ```
 
-That's it — generates secrets, starts the enabled services, and verifies everything works. Search uses the browser by default, SearXNG when enabled, followed by enabled TinyFish/Jina/Exa/Ceramic fallbacks. Then point your AI agent at the MCP server (see [MCP Server](#mcp-server-for-ai-agents) below).
+This generates secrets, starts enabled services, and runs unit and integration tests.
+`make test` checks browser readiness, performs a live search, and verifies that
+MCP advertises `search_web`, `scrape_url`, and `search_and_scrape`. It uses
+the configured MCP key and closes its test session after discovery. For
+network-free unit tests, run `make test-unit` instead.
+
+Search uses the browser by default, SearXNG when enabled, followed by enabled TinyFish/Jina/Exa/Ceramic fallbacks. Then point your AI agent at the MCP server (see [MCP Server](#mcp-server-for-ai-agents) below).
 
 ### Running with Apple container (macOS)
 
@@ -37,7 +43,7 @@ make CONTAINER=container up        # build/pull images, start + health-check eve
 make CONTAINER=container test      # unit + integration tests
 make CONTAINER=container logs      # follow logs from all services
 make CONTAINER=container down
-make CONTAINER=container rebuild   # stop, rebuild images, start
+make CONTAINER=container rebuild   # rebuild images, then restart
 ```
 
 Apple `container` ships no compose implementation, no healthchecks and no
@@ -975,7 +981,7 @@ make test-scrape # Scrape smoke test through the bridge (example.com)
 make test-search # Live engine/provider diagnostic; empty Bridge results fail
 make doctor    # Diagnose common setup problems
 make logs      # Follow logs
-make rebuild   # Stop, rebuild, start
+make rebuild   # Build first; restart only after the build succeeds
 make update    # Pull latest images, rebuild custom images, restart
                # Also refreshes the Python 3.12-slim build base
 make down      # Stop services
